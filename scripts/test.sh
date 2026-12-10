@@ -25,6 +25,12 @@ mkdir -p client/build
 client/build/test_aes
 
 echo
+echo "== channel load test"
+"$cxx" -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter -Iclient/src -o client/build/test_channel \
+    tests/test_channel.cc client/src/bridge.cc client/src/platform_posix.cc
+client/build/test_channel runtime/bridge/mosh-bridge.py
+
+echo
 echo "== end-to-end test, native client"
 python3 tests/e2e.py --client client/build/native/mosh-client
 

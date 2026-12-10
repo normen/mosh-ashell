@@ -84,6 +84,8 @@ static void print_usage( FILE* file, const char* argv0 )
            "  --bridge-up PATH     file the client appends frames to (client -> bridge)\n"
            "  --key KEY            22-character base64 session key (or $MOSH_KEY)\n"
            "  --mtu BYTES          application datagram MTU (default %d)\n"
+           "  --rotate-bytes N     move a channel file to its other generation once it\n"
+           "                       holds N bytes (default %llu, minimum %llu)\n"
            "  --predict MODE       always, never, adaptive or experimental\n"
            "  --predict-overwrite  yes or no\n"
            "  -v, --verbose        report bridge and protocol activity on stderr\n"
@@ -93,7 +95,9 @@ static void print_usage( FILE* file, const char* argv0 )
            "owns the UDP socket and does the addressing; they are only used in\n"
            "diagnostics.\n",
            argv0,
-           1216 );
+           1216,
+           static_cast<unsigned long long>( bridge::kDefaultRotateBytes ),
+           static_cast<unsigned long long>( bridge::kMinRotateBytes ) );
 }
 
 int main( int argc, char* argv[] )
@@ -110,6 +114,7 @@ int main( int argc, char* argv[] )
   std::string predict_mode;
   std::string predict_overwrite;
   int mtu = 0;
+  uint64_t rotate_bytes = bridge::kDefaultRotateBytes;
   std::vector<std::string> positional;
 
   for ( int i = 1; i < argc; i++ ) {
@@ -172,6 +177,22 @@ int main( int argc, char* argv[] )
       continue;
     }
 
+    if ( arg == "--rotate-bytes" ) {
+      if ( i + 1 >= argc ) {
+        fprintf( stderr, "%s: --rotate-bytes needs an argument\n", argv[0] );
+        return 1;
+      }
+      const char* text = argv[++i];
+      char* end = nullptr;
+      const unsigned long long value = strtoull( text, &end, 10 );
+      if ( end == text || *end != '\0' ) {
+        fprintf( stderr, "%s: --rotate-bytes must be a number\n", argv[0] );
+        return 1;
+      }
+      rotate_bytes = value;
+      continue;
+    }
+
     if ( arg.size() > 1 && arg[0] == '-' ) {
       fprintf( stderr, "%s: unknown option %s\n", argv[0], arg.c_str() );
       print_usage( stderr, argv[0] );
@@ -230,7 +251,7 @@ int main( int argc, char* argv[] )
   const std::string port = positional.size() > 1 ? positional[1] : std::string();
 
   bridge::Channel& channel = bridge::channel();
-  if ( !channel.open( down_path, up_path ) ) {
+  if ( !channel.open( down_path, up_path, rotate_bytes ) ) {
     fprintf( stderr, "%s: %s\n", argv[0], channel.error().c_str() );
     return 1;
   }
@@ -274,9 +295,10 @@ int main( int argc, char* argv[] )
 
   if ( verbose ) {
     fprintf( stderr,
-             "mosh: %llu datagrams received, %llu sent\n",
+             "mosh: %llu datagrams received, %llu sent, %llu channel rotations\n",
              static_cast<unsigned long long>( channel.datagrams_in() ),
-             static_cast<unsigned long long>( channel.datagrams_out() ) );
+             static_cast<unsigned long long>( channel.datagrams_out() ),
+             static_cast<unsigned long long>( channel.rotations() ) );
   }
 
   fprintf( stderr, "[mosh is exiting.]\n" );

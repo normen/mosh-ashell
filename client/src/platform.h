@@ -3,7 +3,7 @@
  * differ between a-Shell's WebAssembly host and a normal Unix process.
  *
  *   - terminal: raw key delivery and window size
- *   - the two bridge channel files
+ *   - the bridge channel files
  *   - poll() with a timeout
  *   - a monotonic clock
  *
@@ -38,19 +38,26 @@ bool tty_raw( bool enable );
 bool tty_size( int* columns, int* rows );
 
 /*
- * Opens the two channel files:
- *   down_path is opened for reading    (bridge -> client)
- *   up_path   is opened for appending  (client -> bridge)
+ * The channel files. Each direction is a pair of generations, <base>.0 and
+ * <base>.1, of which one is in use at a time; see bridge.h for why.
  *
  * They are regular files, not FIFOs: a read from a regular file returns
  * whatever has been written so far and never blocks, which is what a-Shell's
  * host needs — it neither reports a FIFO as readable to poll nor honours
  * non-blocking mode on one.
  */
-bool open_bridge( const std::string& down_path, const std::string& up_path, std::string* error );
-void close_bridge( void );
-int bridge_down_fd( void );
-int bridge_up_fd( void );
+enum ChannelMode {
+  kChannelRead,   /* read from offset 0 */
+  kChannelAppend, /* append, creating the file when it does not exist */
+};
+
+/*
+ * Opens one channel file. With `wait`, a file that does not exist yet is
+ * retried for a few seconds, which covers a pipeline that starts the client
+ * before the bridge. Returns -1 and fills `error` on failure.
+ */
+int open_channel( const std::string& path, ChannelMode mode, bool wait, std::string* error );
+void close_channel( int fd );
 
 /*
  * Waits for readiness of `count` descriptors, or for `timeout_ms`

@@ -30,28 +30,7 @@ namespace platform {
 
 namespace {
 
-int g_down_fd = -1;
-int g_up_fd = -1;
-
 const uint64_t kClockUserdata = ~static_cast<uint64_t>( 0 );
-
-/* The launcher creates the channel files just before the pipeline starts, so a
-   short retry covers the window in which they do not exist yet. */
-int open_channel( const std::string& path, int flags, std::string* error )
-{
-  for ( int attempt = 0; attempt < 50; attempt++ ) {
-    const int fd = ::open( path.c_str(), flags );
-    if ( fd >= 0 ) {
-      return fd;
-    }
-    if ( errno != ENOENT ) {
-      break;
-    }
-    sleep_ms( 100 );
-  }
-  *error = "cannot open " + path + ": " + strerror( errno );
-  return -1;
-}
 
 } /* namespace */
 
@@ -97,51 +76,37 @@ bool tty_size( int* columns, int* rows )
   return true;
 }
 
-bool open_bridge( const std::string& down_path, const std::string& up_path, std::string* error )
+int open_channel( const std::string& path, ChannelMode mode, bool wait, std::string* error )
 {
-  close_bridge();
-
   /*
    * Regular files, not FIFOs: reading one never blocks and needs no
    * non-blocking mode, neither of which a-Shell's host provides for a FIFO.
    * The client reads the down file from its own offset and appends to the up
    * file; the bridge does the mirror image.
    */
-  const int down = open_channel( down_path, O_RDONLY, error );
-  if ( down < 0 ) {
-    return false;
-  }
-  const int up = open_channel( up_path, O_WRONLY | O_APPEND, error );
-  if ( up < 0 ) {
-    ::close( down );
-    return false;
+  const int flags = ( mode == kChannelAppend ) ? ( O_WRONLY | O_APPEND | O_CREAT ) : O_RDONLY;
+  const int attempts = wait ? 50 : 1;
+
+  for ( int attempt = 0; attempt < attempts; attempt++ ) {
+    const int fd = ::open( path.c_str(), flags, 0644 );
+    if ( fd >= 0 ) {
+      return fd;
+    }
+    if ( errno != ENOENT || !wait ) {
+      break;
+    }
+    sleep_ms( 100 );
   }
 
-  g_down_fd = down;
-  g_up_fd = up;
-  return true;
+  *error = "cannot open " + path + ": " + strerror( errno );
+  return -1;
 }
 
-void close_bridge( void )
+void close_channel( int fd )
 {
-  if ( g_down_fd >= 0 ) {
-    ::close( g_down_fd );
-    g_down_fd = -1;
+  if ( fd >= 0 ) {
+    ::close( fd );
   }
-  if ( g_up_fd >= 0 ) {
-    ::close( g_up_fd );
-    g_up_fd = -1;
-  }
-}
-
-int bridge_down_fd( void )
-{
-  return g_down_fd;
-}
-
-int bridge_up_fd( void )
-{
-  return g_up_fd;
 }
 
 int poll_fds( const int* fds, const int* events, int* revents, int count, int timeout_ms )

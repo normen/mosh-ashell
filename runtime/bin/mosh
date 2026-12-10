@@ -204,13 +204,16 @@ note "server at $ip:$udp_server_port, key $key"
 down="$workdir/down.channel"
 up="$workdir/up.channel"
 
-# The channel is a pair of regular files, not FIFOs: a-Shell's host neither
-# reports a FIFO as readable to poll nor honours non-blocking mode on one, so
-# a read from a FIFO would block forever. Create them here so that neither side
-# has to wait for the other to do it.
+# The channel is a pair of generations per direction, and regular files rather
+# than FIFOs: a-Shell's host neither reports a FIFO as readable to poll nor
+# honours non-blocking mode on one, so a read from a FIFO would block forever.
+# Only one generation of each pair is in use at a time; the pair is what keeps
+# the files from growing for as long as a session runs. Create them here so
+# that neither side has to wait for the other to do it.
 python3 -c 'import sys
 for path in sys.argv[1:]:
-    open(path, "ab").close()' "$down" "$up" || die "cannot create the channel files in $workdir"
+    open(path, "ab").close()' "$down.0" "$down.1" "$up.0" "$up.1" \
+    || die "cannot create the channel files in $workdir"
 
 client_args="--bridge-down $down --bridge-up $up --key $key"
 [ -n "$predict" ] && client_args="$client_args --predict $predict"

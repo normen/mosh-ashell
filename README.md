@@ -22,7 +22,7 @@ owns the UDP socket and relays datagrams to and from the client.
   │    frames ─────┼──────────────────┐      │              │
   │                │                  ▼      │              │
   │  python3 mosh-bridge.py ──────────┘      │              │
-  │    terminal out ◄── two files ◄──► UDP ◄─┼─── UDP ─────►│
+  │    terminal out ◄── file pairs ◄─► UDP ◄─┼─── UDP ─────►│
   └───────────────────────────────────┘      └──────────────┘
 ```
 
@@ -167,11 +167,42 @@ Both are byte streams, so every message is framed:
 | `E` | bridge → client | the bridge is terminating, payload is a message |
 | `W` | bridge → client | a non-fatal problem, payload is a message |
 | `S` | bridge → client | the last datagram did not fit the path MTU |
+| `A` | both | the reader is on generation N of the file the other side writes |
+| `C` | both | the writer has moved to generation N; the rest is in the other file |
 
 A Python bridge rather than a-Shell's `nc -u` for one reason: `nc` reads at
 most 1024 bytes per call on Apple platforms, while mosh's datagrams are up to
 1252 bytes, and `nc` cannot preserve datagram boundaries on a pipe. The bridge
 does both, and also lets the client ask for a socket rebind.
+
+### Why the channel files do not grow
+
+A file that is appended to for as long as a session runs grows without bound,
+so each direction is a pair of generations, `<base>.0` and `<base>.1`, and only
+one of them is in use at a time:
+
+- the reader says which generation it is on (`A`, an epoch number) as soon as
+  it starts reading it;
+- once the writer has that acknowledgement and the file has grown past a
+  threshold — 1 MiB by default — it writes a `C` frame as the last frame of
+  that file and continues in the other generation;
+- the reader, on that frame, moves to the other generation and reads it from
+  offset 0.
+
+Nothing is lost and nothing is repeated: the frames before `C` are read from
+the old file in order, the frames after it from the new one. The bridge empties
+the generation the reader has left and the generation it is about to write; the
+client never truncates a file, because a WebAssembly command has no portable
+way to.
+
+A writer that has passed the threshold stops appending until the
+acknowledgement arrives, so the file cannot keep growing while it waits — the
+frames wait in its queue instead. Acknowledgements are never held back;
+without that, two held queues would wait for each other.
+
+The four files therefore stay within a couple of megabytes for a session of any
+length, and the launcher removes them with its working directory when the
+session ends.
 
 ### Why a pipeline
 
@@ -273,8 +304,10 @@ Everything the package claims has run on an iPad:
 - the remote terminal follows a resize, both when the device is rotated and
   when the window is resized in window mode.
 
-The channel files grow for as long as a session runs and are removed with the
-launcher's working directory afterwards; nothing truncates them in between.
+The channel files stay small: each direction is a pair of generations that the
+two sides move between, so a session of any length leaves them at a couple of
+megabytes at most. They are removed with the launcher's working directory when
+the session ends.
 
 `mosh -v` is a debugging mode: it prints mosh's own per-send logging and the
 first passes of the event loop on the terminal, which makes a session hard to
@@ -294,7 +327,7 @@ runtime/
   bridge/mosh-bridge.py the UDP bridge
 pkg/                    a-Shell pkg server: list, packages/, uninstall/, man/
 scripts/                vendor-mosh.sh, fetch-zlib.sh, test.sh
-tests/                  end-to-end test, WASI harness, AES known-answer test
+tests/                  end-to-end test, channel load test, WASI harness, AES test
 ```
 
 ## Building
@@ -325,13 +358,22 @@ scripts/test.sh                              # native build, AES test, end-to-en
 WASI_SDK=/path/to/wasi-sdk scripts/test.sh   # also the WebAssembly build
 ```
 
+`tests/test_channel.cc` drives the client's own channel code against a real
+bridge and pushes megabytes through both directions with a 4 KiB rotation
+threshold: every frame has to arrive intact and in order, and the channel files
+have to stay small. It is what keeps the generation hand-over honest; the
+end-to-end test only produces a few kilobytes, because mosh coalesces state
+updates.
+
 `tests/e2e.py` starts a real `mosh-server` on the loopback interface, runs the
 bridge and the client on a pty, and checks that
 
 1. a session comes up and a remote command round trips,
 2. resizing the terminal reaches the server,
 3. output larger than one datagram survives fragmentation,
-4. the session shuts down cleanly.
+4. the session shuts down cleanly,
+5. with a 1 KiB rotation threshold the channel files move between generations
+   without losing a frame, and stay small.
 
 With `--runner node` it runs the WebAssembly build under Node's WASI, with
 `tests/wasi-runner.js` standing in for a-Shell's `ashell_v1` imports.
