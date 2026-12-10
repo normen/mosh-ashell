@@ -143,23 +143,40 @@ ssh_status=$?
 
 bootstrap="$workdir/bootstrap"
 
-connect_line=$(sed -n 's/^MOSH CONNECT \([0-9][0-9]*\) \([A-Za-z0-9/+]\{22\}\)[ 	]*$/\1 \2/p' "$bootstrap" | head -n 1)
+# The remote banner, without the protocol lines: those carry the session key
+# and belong in the log file, not on the terminal.
+show_banner() {
+    tr -d '\r' <"$bootstrap" | grep -v 'MOSH CONNECT' | grep -v 'MOSH SSH_CONNECTION' >&2
+}
+
+# mosh-server writes its greeting to stdout, but the ssh login usually has a
+# pseudo terminal, so every line ends in CRLF, and the banner it writes to
+# stderr can end up on the same line. Pull the fields out of the text without
+# assuming where the line starts or ends.
+connect_line=$(tr -d '\r' <"$bootstrap" | grep -o 'MOSH CONNECT [0-9][0-9]* [^ ][^ ]*' | head -n 1)
 if [ -z "$connect_line" ]; then
     # Show the user what the remote side said; it usually explains the problem.
-    grep -v '^MOSH ' "$bootstrap" >&2
+    show_banner
     [ "$ssh_status" -eq 0 ] || echo "mosh: ssh exited with status $ssh_status" >&2
     die "did not find the mosh-server startup message (is mosh installed on the server?)"
 fi
 
-udp_server_port=${connect_line%% *}
-key=${connect_line#* }
+udp_server_port=$(printf '%s\n' "$connect_line" | cut -d' ' -f3)
+key=$(printf '%s\n' "$connect_line" | cut -d' ' -f4)
+
+case "$udp_server_port" in
+    '' | *[!0-9]*) die "the server reported a bad UDP port: $udp_server_port" ;;
+esac
+[ "${#key}" -eq 22 ] || die "the server reported a bad session key"
 
 ip="$target"
 case "$ip" in
     *@*) ip=${ip#*@} ;;
 esac
 if [ "$use_remote_ip" = yes ]; then
-    server_ip=$(sed -n 's/^MOSH SSH_CONNECTION [^ ]* [^ ]* \([^ ]*\) [^ ]*$/\1/p' "$bootstrap" | head -n 1)
+    server_ip=$(tr -d '\r' <"$bootstrap" \
+        | grep -o 'MOSH SSH_CONNECTION [^ ][^ ]* [^ ][^ ]* [^ ][^ ]* [^ ][^ ]*' \
+        | head -n 1 | cut -d' ' -f5)
     [ -n "$server_ip" ] || die "the server did not report its address"
     ip="$server_ip"
 fi
