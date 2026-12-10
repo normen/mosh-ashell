@@ -29,7 +29,7 @@ owns the UDP socket and relays datagrams to and from the client.
 The client and the bridge are the two halves of one pipeline, which is how they
 run at the same time. Nothing flows through the pipe itself: the client keeps
 the terminal on its input, sends its terminal output to the bridge as frames
-over a FIFO, and the bridge writes them to the terminal while it owns the UDP
+over a file, and the bridge writes them to the terminal while it owns the UDP
 socket.
 
 ## Status
@@ -40,9 +40,11 @@ socket.
   shutdown. Both builds are exercised by `scripts/test.sh`; the WebAssembly
   build runs under Node's WASI with a stand-in for a-Shell's `ashell_v1`
   imports, wired the way the launcher wires it on the device.
-- On a device, `wasmkit` runs the client and the client reaches the bridge over
-  the FIFOs. The bridge has not yet carried a session; see
-  [What still needs a device](#what-still-needs-a-device).
+- On an iPad, `mosh` carries a full session: `wasmkit` runs the client, the
+  bridge owns the UDP socket, and the remote terminal is usable. Getting there
+  took four changes that the device forced; they are described under
+  [How it works](#how-it-works) and in [What the device taught
+  us](#what-the-device-taught-us).
 
 ## Requirements
 
@@ -242,30 +244,42 @@ The protocol is untouched: same AES-128-OCB session, same sequence numbers and
 timestamps, same fragmenter and state synchronisation, same terminal emulation
 and prediction engine. A stock `mosh-server` cannot tell the difference.
 
+## What the device taught us
+
+The package works on an iPad, but only after four changes that a device forced
+and that no amount of reading the sources would have shown:
+
+- **a-Shell's shell has no background jobs.** dash is built with
+  `TARGET_OS_IPHONE`, where `eval.c` never forks and takes the `nofork` path
+  for every command, so `cmd &` runs `cmd` in the foreground. The client and
+  the bridge run as a pipeline instead.
+- **a-Shell has no `cut`**, and no `kill`, `mktemp` or `sha256sum` either. The
+  launcher splits fields with shell parameter expansion and the installer
+  checksums with python3.
+- **a-Shell does not redirect `read(0)`** to a command's stdin; it redirects
+  writes only. The bridge cannot read the pipeline it is part of, so the
+  client's terminal output travels as `T` frames and the bridge writes them to
+  descriptor 1.
+- **a-Shell's host neither reports a FIFO as readable to `poll` nor honours
+  non-blocking mode on one.** A read from the bridge's FIFO blocked forever, so
+  the channel is a pair of regular files, which cannot block.
+
 ## What still needs a device
 
-A device has run the package as far as the bridge exchanging UDP with
-`mosh-server`: the install works, the launcher's ssh login works (including the
-pseudo terminal and the single remote-command operand), it parses the server's
-greeting, `wasmkit` runs the client, and the bridge receives the server's
-datagrams. The device also showed four things that shaped the design:
-
-- a-Shell's shell has no background jobs;
-- it has no `cut`;
-- it does not redirect `read(0)` to the command's stdin;
-- and its host neither reports a FIFO as readable to `poll` nor honours
-  non-blocking mode on one, so the client could not read the bridge's frames.
-  The channel is now a pair of regular files, which cannot block.
-
-What has not run on a device yet:
-
-1. The client acknowledging the server, and the remote screen appearing.
-2. `ashell_v1.tty_size` reporting a resize (the Node test harness implements it
-   itself).
+1. `ashell_v1.tty_size` reporting a resize: rotate the device or resize the
+   window and check that the remote terminal follows. The Node test harness
+   implements `tty_size` itself, so only a device can confirm it.
+2. A long session. The channel files grow for as long as a session lasts and
+   are removed with the launcher's working directory afterwards; nothing
+   truncates them in between.
 
 If something in that list fails, the failure is in the launcher, the bridge or
 the host runtime, not in the client's protocol code, which is exercised end to
 end on the host against a real `mosh-server`.
+
+`mosh -v` is a debugging mode: it prints mosh's own per-send logging and the
+first passes of the event loop on the terminal, which makes a session hard to
+read. Use it to diagnose, not to work.
 
 ## Repository layout
 
