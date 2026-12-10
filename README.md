@@ -41,9 +41,10 @@ socket.
   build runs under Node's WASI with a stand-in for a-Shell's `ashell_v1`
   imports, wired the way the launcher wires it on the device.
 - On an iPad, `mosh` carries a full session: `wasmkit` runs the client, the
-  bridge owns the UDP socket, and the remote terminal is usable. Getting there
-  took four changes that the device forced; they are described under
-  [How it works](#how-it-works) and in [What the device taught
+  bridge owns the UDP socket, and the remote terminal is usable — including
+  tmux, and including a resize when the device is rotated or the window is
+  resized. Getting there took four changes that the device forced; they are
+  described under [How it works](#how-it-works) and in [What the device taught
   us](#what-the-device-taught-us).
 
 ## Requirements
@@ -264,19 +265,16 @@ and that no amount of reading the sources would have shown:
   non-blocking mode on one.** A read from the bridge's FIFO blocked forever, so
   the channel is a pair of regular files, which cannot block.
 
-## What still needs a device
+## What a device confirmed
 
-1. `ashell_v1.tty_size` reporting a resize: rotate the device or resize the
-   window and check that the remote terminal follows. The Node test harness
-   implements `tty_size` itself, so only a device can confirm it.
+Everything the package claims has run on an iPad:
 
-A session has been confirmed to stay up on a device. The channel files grow for
-as long as it runs and are removed with the launcher's working directory
-afterwards; nothing truncates them in between.
+- a session comes up, stays up, and carries tmux;
+- the remote terminal follows a resize, both when the device is rotated and
+  when the window is resized in window mode.
 
-If something in that list fails, the failure is in the launcher, the bridge or
-the host runtime, not in the client's protocol code, which is exercised end to
-end on the host against a real `mosh-server`.
+The channel files grow for as long as a session runs and are removed with the
+launcher's working directory afterwards; nothing truncates them in between.
 
 `mosh -v` is a debugging mode: it prints mosh's own per-send logging and the
 first passes of the event loop on the terminal, which makes a session hard to
