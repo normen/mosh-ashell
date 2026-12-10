@@ -63,6 +63,14 @@ If `pkg` keeps failing, install the same package without it:
 curl -fsSL https://raw.githubusercontent.com/normen/mosh-ashell/main/pkg/install.sh | sh
 ```
 
+`raw.githubusercontent.com` caches the `main` branch for five minutes, so a fix
+that was just pushed may not be visible yet. When you need a specific version
+right away, fetch it from the commit instead:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/normen/mosh-ashell/COMMIT/runtime/bin/mosh -o ~/Documents/bin/mosh
+```
+
 That installs
 
 - `~/Documents/bin/mosh`, the launcher script,

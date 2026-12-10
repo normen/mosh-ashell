@@ -161,8 +161,11 @@ if [ -z "$connect_line" ]; then
     die "did not find the mosh-server startup message (is mosh installed on the server?)"
 fi
 
-udp_server_port=$(printf '%s\n' "$connect_line" | cut -d' ' -f3)
-key=$(printf '%s\n' "$connect_line" | cut -d' ' -f4)
+# Split "MOSH CONNECT <port> <key>" with the shell: a-Shell has no cut(1).
+connect_fields=${connect_line#MOSH CONNECT }
+
+udp_server_port=${connect_fields%% *}
+key=${connect_fields#* }
 
 case "$udp_server_port" in
     '' | *[!0-9]*) die "the server reported a bad UDP port: $udp_server_port" ;;
@@ -174,9 +177,14 @@ case "$ip" in
     *@*) ip=${ip#*@} ;;
 esac
 if [ "$use_remote_ip" = yes ]; then
-    server_ip=$(tr -d '\r' <"$bootstrap" \
+    ssh_fields=$(tr -d '\r' <"$bootstrap" \
         | grep -o 'MOSH SSH_CONNECTION [^ ][^ ]* [^ ][^ ]* [^ ][^ ]* [^ ][^ ]*' \
-        | head -n 1 | cut -d' ' -f5)
+        | head -n 1)
+    # "MOSH SSH_CONNECTION <client address> <client port> <server address> <server port>"
+    ssh_fields=${ssh_fields#MOSH SSH_CONNECTION }
+    ssh_fields=${ssh_fields#* }
+    ssh_fields=${ssh_fields#* }
+    server_ip=${ssh_fields%% *}
     [ -n "$server_ip" ] || die "the server did not report its address"
     ip="$server_ip"
 fi
