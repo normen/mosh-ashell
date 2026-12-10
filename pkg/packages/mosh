@@ -13,13 +13,13 @@
 
 set -eu
 
-# Where the binaries come from. Override with PKG_ASSET_SERVER to install from
-# a fork or a local server; the default is this repository's release.
-asset_server="${PKG_ASSET_SERVER:-https://github.com/normen/ashell/releases/download/0.1}"
-version="${MOSH_VERSION:-0.1}"
+# Where the files come from. Override with PKG_ASSET_SERVER and
+# MOSH_CLIENT_SHA256 to install from a fork or a local server.
+asset_server="${PKG_ASSET_SERVER:-https://github.com/normen/mosh-ashell/releases/download/0.1}"
+repo_raw="https://raw.githubusercontent.com/normen/mosh-ashell/main"
 
 client_name=mosh-client.wasm3
-client_sha256="${MOSH_CLIENT_SHA256:-}"
+client_sha256="${MOSH_CLIENT_SHA256:-aaf4c57ea7a4eec465e6281d3e926cd73f257fbc66b89f01454f1ad76fcf0601}"
 
 bin_dir="$HOME/Documents/bin"
 lib_dir="$HOME/Documents/lib/mosh"
@@ -68,26 +68,22 @@ else
 fi
 
 say "downloading the UDP bridge"
-curl -fL --silent --show-error \
-    "https://raw.githubusercontent.com/normen/ashell/main/runtime/bridge/mosh-bridge.py" \
+curl -fL --silent --show-error "$repo_raw/runtime/bridge/mosh-bridge.py" \
     -o "$lib_dir/mosh-bridge.py" --create-dirs
 chmod +x "$lib_dir/mosh-bridge.py"
 
 say "installing the launcher"
-curl -fL --silent --show-error \
-    "https://raw.githubusercontent.com/normen/ashell/main/runtime/bin/mosh" \
+curl -fL --silent --show-error "$repo_raw/runtime/bin/mosh" \
     -o "$bin_dir/mosh" --create-dirs
 chmod +x "$bin_dir/mosh"
 
 say "downloading the manual page"
-curl -fL --silent --show-error \
-    "https://raw.githubusercontent.com/normen/ashell/main/pkg/man/man1/mosh.1" \
+curl -fL --silent --show-error "$repo_raw/pkg/man/man1/mosh.1" \
     -o "$man_dir/mosh.1" --create-dirs
 mandocdb "$HOME/Library/man" >/dev/null 2>&1 || true
 
 say "downloading the uninstall information"
-curl -fL --silent --show-error \
-    "https://raw.githubusercontent.com/normen/ashell/main/pkg/uninstall/mosh" \
+curl -fL --silent --show-error "$repo_raw/pkg/uninstall/mosh" \
     -o "$pkg_dir/mosh" --create-dirs
 
 cat <<'EOF'

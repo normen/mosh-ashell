@@ -49,7 +49,7 @@ owns the UDP socket and relays datagrams to and from the client.
 The repository doubles as a `pkg` server. Point a-Shell at it and install:
 
 ```sh
-PKG_SERVER=https://raw.githubusercontent.com/normen/ashell/main/pkg/ pkg install mosh
+PKG_SERVER=https://raw.githubusercontent.com/normen/mosh-ashell/main/pkg/ pkg install mosh
 ```
 
 That installs
