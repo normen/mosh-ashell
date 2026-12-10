@@ -6,27 +6,28 @@ owns the UDP socket and relays datagrams to and from the mosh client over two
 FIFOs. It is the only part of the mosh package that touches the network.
 
     mosh-bridge.py --host HOST --port PORT --down DOWN_FIFO --up UP_FIFO
-                   [--ready READY_FILE] [--connect-timeout SECONDS] [-v]
+                   [--connect-timeout SECONDS] [--idle-timeout SECONDS] [-v]
 
 The launcher runs the client and the bridge as the two halves of a pipeline:
 
     wasmkit mosh-client.wasm3 ... | python3 mosh-bridge.py ...
 
 a-Shell's shell has no background jobs (dash never forks on iOS), so a pipeline
-is the only way to run two commands at once. The client keeps the terminal on
-its input and writes its terminal output into the pipe; the bridge relays that
-output to the terminal, which is its own standard output, and carries datagrams
+is the only way to run two commands at once. The pipeline carries nothing,
+though: a-Shell hands a command its streams as thread_stdin and thread_stdout
+instead of as descriptors 0 and 1, and it redirects writes only. Reading
+descriptor 0 would read the app's stdin, not the pipe, so everything travels
 over the FIFOs:
 
     down  bridge -> client   the bridge writes frames
     up    client -> bridge   the bridge reads frames
 
 Both FIFOs are opened read-write by both sides, so neither open ever blocks and
-neither side ever sees end-of-file on them. Each side learns that the other is
-gone from the pipeline instead: the bridge sees end-of-file on its input when
-the client exits, and the client's writes fail when the bridge exits.
+neither side ever sees end-of-file on them. The bridge learns that the client
+is gone from its Q frame, or from an idle timeout; the client learns that the
+bridge is gone from its E frame, or from a queue that stops draining.
 
-Every datagram is framed:
+Every message is framed:
 
     +------+-----------------+----------------+
     | type | length (u32 BE) | payload        |
@@ -36,6 +37,7 @@ Client to bridge:
     D  datagram to send over UDP
     R  rebind the UDP socket (mosh's port hopping)
     H  hello, sent once the channel is open
+    T  terminal output, which the bridge writes to the terminal
     Q  the client is exiting, payload is its exit status
 
 Bridge to client:
@@ -62,6 +64,7 @@ import time
 FRAME_DATAGRAM = ord("D")
 FRAME_REBIND = ord("R")
 FRAME_HELLO = ord("H")
+FRAME_TERMINAL = ord("T")
 FRAME_QUIT = ord("Q")
 FRAME_ERROR = ord("E")
 FRAME_WARNING = ord("W")
@@ -72,7 +75,6 @@ MAX_FRAME = 1 << 20
 MAX_PENDING = 4 << 20
 READ_CHUNK = 65536
 
-STDIN_FD = 0
 STDOUT_FD = 1
 
 
@@ -80,18 +82,6 @@ def log(message, verbose):
     if verbose:
         sys.stderr.write("mosh-bridge: %s\n" % message)
         sys.stderr.flush()
-
-
-def set_nonblocking(fd):
-    try:
-        flags = os.get_blocking(fd)
-    except OSError:
-        return
-    if flags:
-        try:
-            os.set_blocking(fd, False)
-        except OSError:
-            pass
 
 
 class Bridge:
@@ -105,16 +95,14 @@ class Bridge:
         self.outbox = bytearray()
         self.tty_outbox = bytearray()
         self.created = []
-        self.ready_path = args.ready
         self.client_seen = False
-        self.client_gone = False
         self.client_status = None
         self.stopping = False
         self.exit_status = 0
         self.datagrams_in = 0
         self.datagrams_out = 0
         self.tty_bytes = 0
-        self.tty_announced = False
+        self.last_client_activity = time.monotonic()
 
     # -- setup ----------------------------------------------------------
 
@@ -132,13 +120,10 @@ class Bridge:
         self.prepare_fifo(self.args.down)
         self.prepare_fifo(self.args.up)
 
-        # O_RDWR on both: never blocks, never reports end-of-file. The pipeline
-        # tells us when the client is gone.
+        # O_RDWR on both: never blocks, never reports end-of-file. The client
+        # tells us when it is done.
         self.down_fd = os.open(self.args.down, os.O_RDWR | os.O_NONBLOCK)
         self.up_fd = os.open(self.args.up, os.O_RDWR | os.O_NONBLOCK)
-
-        set_nonblocking(STDIN_FD)
-        set_nonblocking(STDOUT_FD)
 
     def open_socket(self):
         if self.sock is not None:
@@ -155,12 +140,6 @@ class Bridge:
         self.sock = socket.socket(family, socktype, proto)
         self.sock.connect(sockaddr)
         log("socket bound to %s -> %s" % (self.sock.getsockname(), sockaddr), self.verbose)
-
-    def announce_ready(self):
-        if not self.ready_path:
-            return
-        with open(self.ready_path, "w") as handle:
-            handle.write("%d\n" % os.getpid())
 
     # -- framing --------------------------------------------------------
 
@@ -189,6 +168,8 @@ class Bridge:
                 break
             del self.outbox[:written]
 
+        # a-Shell redirects writes to descriptor 1 to the command's stdout,
+        # which for the last element of a pipeline is the terminal.
         while self.tty_outbox:
             try:
                 written = os.write(STDOUT_FD, self.tty_outbox)
@@ -230,6 +211,7 @@ class Bridge:
 
         if chunk:
             self.inbox += chunk
+            self.last_client_activity = time.monotonic()
         return self.decode_client_frames()
 
     def decode_client_frames(self):
@@ -249,6 +231,7 @@ class Bridge:
     def handle_client_frame(self, ftype, payload):
         if not self.client_seen:
             self.client_seen = True
+            self.last_client_activity = time.monotonic()
             log("client connected", self.verbose)
 
         if ftype == FRAME_DATAGRAM:
@@ -263,6 +246,14 @@ class Bridge:
                 else:
                     self.queue(FRAME_WARNING, ("send: %s" % error.strerror).encode("utf-8"))
                     log("send failed: %s" % error.strerror, self.verbose)
+            return True
+
+        if ftype == FRAME_TERMINAL:
+            if len(self.tty_outbox) + len(payload) > MAX_PENDING:
+                self.fail("the terminal is not consuming output")
+                return False
+            self.tty_bytes += len(payload)
+            self.tty_outbox += payload
             return True
 
         if ftype == FRAME_REBIND:
@@ -306,36 +297,6 @@ class Bridge:
             if not self.decode_client_frames():
                 return
 
-    # -- client output -> terminal ---------------------------------------
-
-    def read_client_output(self):
-        try:
-            chunk = os.read(STDIN_FD, READ_CHUNK)
-        except BlockingIOError:
-            return True
-        except OSError as error:
-            if error.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR):
-                return True
-            self.fail("cannot read the client's output: %s" % error.strerror)
-            return False
-
-        if not chunk:
-            log("client closed its output", self.verbose)
-            self.client_gone = True
-            self.stopping = True
-            return False
-
-        if not self.tty_announced:
-            self.tty_announced = True
-            log("relaying the client's terminal output", self.verbose)
-
-        self.tty_bytes += len(chunk)
-        self.tty_outbox += chunk
-        if len(self.tty_outbox) > MAX_PENDING:
-            self.fail("the terminal is not consuming output")
-            return False
-        return True
-
     # -- network -> client ----------------------------------------------
 
     def read_network(self):
@@ -362,7 +323,6 @@ class Bridge:
     def run(self):
         self.open_fifos()
         self.open_socket()
-        self.announce_ready()
 
         deadline = time.monotonic() + self.args.connect_timeout
 
@@ -370,7 +330,7 @@ class Bridge:
             if not self.flush():
                 break
 
-            readable = [self.up_fd, self.sock, STDIN_FD]
+            readable = [self.up_fd, self.sock]
             writable = []
             if self.outbox:
                 writable.append(self.down_fd)
@@ -388,6 +348,14 @@ class Bridge:
                     self.exit_status = 1
                     break
                 timeout = remaining
+            else:
+                # mosh sends an acknowledgement at least every few seconds, so
+                # a long silence means the client is gone.
+                idle = self.args.idle_timeout - (time.monotonic() - self.last_client_activity)
+                if idle <= 0:
+                    self.fail("no traffic from the client for %d seconds" % self.args.idle_timeout)
+                    break
+                timeout = idle
 
             try:
                 ready_read, ready_write, _ = select.select(readable, writable, [], timeout)
@@ -397,17 +365,12 @@ class Bridge:
                 self.fail("select failed: %s" % error.strerror)
                 break
 
-            if STDIN_FD in ready_read and not self.read_client_output():
-                break
             if self.up_fd in ready_read and not self.read_client():
                 break
             if self.sock in ready_read and not self.read_network():
                 break
 
-        if self.client_gone:
-            # The client may have reported its exit status just before it
-            # closed the pipe.
-            self.drain_client_frames()
+        self.drain_client_frames()
 
         log(
             "%d datagrams from the client, %d from the server, %d bytes of terminal output"
@@ -440,11 +403,6 @@ class Bridge:
                 os.unlink(path)
             except OSError:
                 pass
-        if self.ready_path:
-            try:
-                os.unlink(self.ready_path)
-            except OSError:
-                pass
 
 
 def parse_args(argv):
@@ -456,12 +414,17 @@ def parse_args(argv):
     parser.add_argument("--port", required=True, type=int, help="server UDP port")
     parser.add_argument("--down", required=True, help="FIFO the bridge writes frames to")
     parser.add_argument("--up", required=True, help="FIFO the bridge reads frames from")
-    parser.add_argument("--ready", help="file to create once the bridge is running")
     parser.add_argument(
         "--connect-timeout",
         type=float,
         default=30.0,
         help="give up if no client connects within this many seconds (default 30)",
+    )
+    parser.add_argument(
+        "--idle-timeout",
+        type=float,
+        default=30.0,
+        help="give up if the client goes silent for this many seconds (default 30)",
     )
     parser.add_argument("-v", "--verbose", action="store_true", help="log to stderr")
     return parser.parse_args(argv)

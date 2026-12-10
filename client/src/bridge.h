@@ -1,13 +1,16 @@
 /*
- * Framed datagram channel between the mosh client and the UDP bridge.
+ * Framed channel between the mosh client and the UDP bridge.
  *
  * WebAssembly has no sockets, so a small native process (runtime/bridge/mosh-bridge.py)
  * owns the UDP socket and relays datagrams over two FIFOs:
  *
- *   down: bridge -> client   the client opens it O_RDONLY
- *   up:   client -> bridge   the client opens it O_WRONLY
+ *   down: bridge -> client
+ *   up:   client -> bridge
  *
- * Both are byte streams, so every datagram is framed:
+ * Both sides open both FIFOs read-write, so neither open ever blocks and
+ * neither side ever sees end-of-file on them.
+ *
+ * Both are byte streams, so every message is framed:
  *
  *   +------+------------------+-----------------+
  *   | type | length (u32 BE)  | payload         |
@@ -17,7 +20,8 @@
  *   'D' datagram to send over UDP
  *   'R' rebind the UDP socket (mosh's port hopping)
  *   'H' hello, sent once the channel is open
- *   'Q' the client is exiting
+ *   'T' terminal output for the bridge to write to the terminal
+ *   'Q' the client is exiting, payload is its exit status
  *
  * Bridge to client:
  *   'D' datagram received from UDP
@@ -25,6 +29,12 @@
  *   'W' a non-fatal problem, payload is a UTF-8 message
  *   'S' the last datagram did not fit the path MTU, no payload
  *   'H' the bridge's greeting, payload is a UTF-8 message
+ *
+ * The client never writes to its own standard output. a-Shell hands a command
+ * its streams as thread_stdin/thread_stdout instead of as descriptors 0 and 1,
+ * and it redirects writes only, so the bridge cannot read the pipeline it is
+ * part of from descriptor 0. Terminal output therefore travels as 'T' frames
+ * and the bridge writes it to the terminal.
  *
  * Both descriptors are non-blocking; the event loop polls them.
  */
@@ -44,6 +54,7 @@ enum FrameType : uint8_t {
   kFrameDatagram = 'D',
   kFrameRebind = 'R',
   kFrameHello = 'H',
+  kFrameTerminal = 'T',
   kFrameQuit = 'Q',
   kFrameError = 'E',
   kFrameWarning = 'W',

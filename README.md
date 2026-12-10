@@ -17,17 +17,20 @@ owns the UDP socket and relays datagrams to and from the client.
   ┌───────────────────────────────────┐      ┌──────────────┐
   │ mosh (launcher, sh)               │ ssh  │ mosh-server  │
   │                                   │◄────►│              │
-  │  wasmkit mosh-client.wasm3 ───────┐      │              │
-  │    terminal in  ▲                 │ pipe │              │
-  │    terminal out│                  ▼      │              │
+  │  wasmkit mosh-client.wasm3        │      │              │
+  │    terminal in ▲                  │      │              │
+  │    frames ─────┼──────────────────┐      │              │
+  │                │                  ▼      │              │
   │  python3 mosh-bridge.py ──────────┘      │              │
-  │    two FIFOs ◄──► UDP socket ◄───────────┼─── UDP ─────►│
+  │    terminal out ◄── two FIFOs ◄──► UDP ◄─┼─── UDP ─────►│
   └───────────────────────────────────┘      └──────────────┘
 ```
 
-The client and the bridge are the two halves of one pipeline: the client keeps
-the terminal on its input and writes its terminal output into the pipe, and the
-bridge relays that to the terminal while it owns the UDP socket.
+The client and the bridge are the two halves of one pipeline, which is how they
+run at the same time. Nothing flows through the pipe itself: the client keeps
+the terminal on its input, sends its terminal output to the bridge as frames
+over a FIFO, and the bridge writes them to the terminal while it owns the UDP
+socket.
 
 ## Status
 
@@ -37,9 +40,9 @@ bridge relays that to the terminal while it owns the UDP socket.
   shutdown. Both builds are exercised by `scripts/test.sh`; the WebAssembly
   build runs under Node's WASI with a stand-in for a-Shell's `ashell_v1`
   imports, wired the way the launcher wires it on the device.
-- On a device the launcher has been run as far as starting `mosh-server`; the
-  client itself has **not** run on a device yet. See
-  [What still needs a device](#what-still-needs-a-device) for the exact list.
+- On a device, `wasmkit` runs the client and the client reaches the bridge over
+  the FIFOs. The bridge has not yet carried a session; see
+  [What still needs a device](#what-still-needs-a-device).
 
 ## Requirements
 
@@ -135,13 +138,13 @@ process that owns the UDP socket:
 - `up`, client → bridge.
 
 Both sides open both FIFOs read-write, so neither open ever blocks and neither
-side ever sees end-of-file on them. Each side learns that the other is gone from
-the pipeline they share instead: the bridge sees end-of-file on its input when
-the client exits, and the client's writes fail when the bridge exits. The
-bridge exits with the status the client reports in its `Q` frame, so the
-launcher can use the pipeline's exit status.
+side ever sees end-of-file on them. The bridge learns that the client is gone
+from its `Q` frame or from an idle timeout; the client learns that the bridge is
+gone from its `E` frame or from a queue that stops draining. The bridge exits
+with the status the client reports in its `Q` frame, so the launcher can use
+the pipeline's exit status.
 
-Both are byte streams, so each datagram is framed:
+Both are byte streams, so every message is framed:
 
 ```
 +------+-----------------+----------------+
@@ -154,7 +157,8 @@ Both are byte streams, so each datagram is framed:
 | `D` | both | a datagram |
 | `R` | client → bridge | rebind the UDP socket (mosh's port hopping) |
 | `H` | both | greeting |
-| `Q` | client → bridge | the client is exiting |
+| `T` | client → bridge | terminal output, which the bridge writes to the terminal |
+| `Q` | client → bridge | the client is exiting, payload is its exit status |
 | `E` | bridge → client | the bridge is terminating, payload is a message |
 | `W` | bridge → client | a non-fatal problem, payload is a message |
 | `S` | bridge → client | the last datagram did not fit the path MTU |
@@ -177,9 +181,15 @@ wasmkit mosh-client.wasm3 … | python3 mosh-bridge.py …
 ```
 
 The client, as the first element of the pipeline, keeps the terminal on its
-input — which is also what `tty_raw` and `tty_size` require — and writes its
-terminal output into the pipe. The bridge, as the last element, writes to the
-terminal.
+input — which is also what `tty_raw` and `tty_size` require. The bridge, as the
+last element, writes to the terminal.
+
+The pipe between them carries nothing. a-Shell hands a command its streams as
+`thread_stdin` and `thread_stdout` rather than as descriptors 0 and 1, and it
+redirects writes only: `write(1, …)` goes to the command's stdout, but
+`read(0, …)` reads the app's stdin, not the pipeline. The client therefore
+sends its terminal output as `T` frames, and the bridge writes them to
+descriptor 1.
 
 ### Why no `cut`, `kill` or `mktemp`
 
@@ -232,25 +242,21 @@ and prediction engine. A stock `mosh-server` cannot tell the difference.
 
 ## What still needs a device
 
-A device has run the package as far as starting `mosh-server`: the install
-works, the launcher's ssh login works (including the pseudo terminal and the
-single remote-command operand), and it parses the server's greeting. It also
-showed that a-Shell's shell has no background jobs and no `cut`, which is why
-the launcher uses a pipeline and shell parameter expansion.
+A device has run the package as far as `mosh-server` starting and the client
+reaching the bridge: the install works, the launcher's ssh login works
+(including the pseudo terminal and the single remote-command operand), it
+parses the server's greeting, `wasmkit` runs the client, and the client and the
+bridge exchange frames over the FIFOs. The device also showed three things
+that shaped the design: a-Shell's shell has no background jobs, it has no
+`cut`, and it does not redirect `read(0)` to the command's stdin.
 
 What has not run on a device yet:
 
-1. `wasmkit` accepts a module built with `-fwasm-exceptions
-   -mllvm=-wasm-use-legacy-eh=false` and a 1 MiB stack.
-2. `path_open` on a FIFO works under `wasmkit`, `poll_oneoff` waits on it, and
-   `fd_fdstat_set_flags` makes it non-blocking.
-3. `ashell_v1.tty_raw` and `tty_size` behave as documented (the Node test
-   harness implements them itself).
-4. python3 can call `os.mkfifo()` and open a UDP socket inside the app
-   container, and the bridge's `select` loop works on FIFOs, a pipe and a
-   socket at once.
-5. `wasmkit … | python3 …` runs the two commands concurrently, with the first
-   element keeping the terminal on its input.
+1. The bridge writing the client's terminal output to the terminal, which is
+   what the `T` frames are for.
+2. A full session: datagrams reaching `mosh-server` and coming back.
+3. `ashell_v1.tty_size` reporting a resize (the Node test harness implements it
+   itself).
 
 If something in that list fails, the failure is in the launcher, the bridge or
 the host runtime, not in the client's protocol code, which is exercised end to

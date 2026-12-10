@@ -64,7 +64,13 @@ STMClient::STMClient( const char* s_ip,
 
 void STMClient::write_terminal( const char* data, ssize_t len )
 {
-  if ( swrite( STDOUT_FILENO, data, len ) < 0 ) {
+  /*
+   * Terminal output goes to the bridge as frames, not to our own standard
+   * output: a-Shell does not hand a command's input to descriptor 0, so the
+   * bridge cannot read the pipeline we are part of.
+   */
+  const std::string payload = ( len >= 0 ) ? std::string( data, static_cast<size_t>( len ) ) : std::string( data );
+  if ( !bridge::channel().queue( bridge::kFrameTerminal, payload ) ) {
     terminal_write_failed = true;
   }
 }
@@ -420,6 +426,7 @@ bool STMClient::main( void )
   const int stdin_fd = STDIN_FILENO;
   const int down_fd = channel.down_fd();
   const int up_fd = channel.up_fd();
+  uint64_t pending_since = 0;
 
   enum { kStdin = 0, kDown = 1, kUp = 2 };
 
@@ -428,10 +435,22 @@ bool STMClient::main( void )
       output_new_frame();
 
       if ( terminal_write_failed ) {
-        /* The bridge relays our output to the terminal; if it is gone, our
-           writes fail and there is nobody left to talk to. */
-        bridge_error = "the terminal output stream closed (the UDP bridge is gone)";
+        /* The bridge carries our output to the terminal; if it is gone, there
+           is nobody left to talk to. */
+        bridge_error = "the UDP bridge is gone";
         break;
+      }
+
+      /* A queue that never drains means the bridge stopped reading. */
+      if ( channel.has_pending() ) {
+        if ( pending_since == 0 ) {
+          pending_since = timestamp();
+        } else if ( timestamp() - pending_since > 10000 ) {
+          bridge_error = "the UDP bridge stopped reading";
+          break;
+        }
+      } else {
+        pending_since = 0;
       }
 
       int wait_time = std::min( network->wait_time(), overlays.wait_time() );
