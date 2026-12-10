@@ -30,12 +30,12 @@ struct termios g_saved_termios;
 bool g_termios_saved = false;
 bool g_raw_active = false;
 
-/* The launcher creates the FIFOs just before the pipeline starts, so a short
-   retry covers the window in which they do not exist yet. */
-int open_fifo( const std::string& path, std::string* error )
+/* The launcher creates the channel files just before the pipeline starts, so a
+   short retry covers the window in which they do not exist yet. */
+int open_channel( const std::string& path, int flags, std::string* error )
 {
   for ( int attempt = 0; attempt < 50; attempt++ ) {
-    const int fd = ::open( path.c_str(), O_RDWR );
+    const int fd = ::open( path.c_str(), flags );
     if ( fd >= 0 ) {
       return fd;
     }
@@ -120,29 +120,19 @@ bool open_bridge( const std::string& down_path, const std::string& up_path, std:
   close_bridge();
 
   /*
-   * Both descriptors are opened read-write. A FIFO opened O_RDWR never blocks
-   * and never reports end-of-file, so neither side can hang waiting for the
-   * other to show up; the client learns that the bridge is gone from its own
-   * terminal output stream, which the bridge relays.
+   * Regular files, not FIFOs: reading one never blocks and needs no
+   * non-blocking mode, neither of which a-Shell's host provides for a FIFO.
+   * The client reads the down file from its own offset and appends to the up
+   * file; the bridge does the mirror image.
    */
-  const int down = open_fifo( down_path, error );
+  const int down = open_channel( down_path, O_RDONLY, error );
   if ( down < 0 ) {
     return false;
   }
-  const int up = open_fifo( up_path, error );
+  const int up = open_channel( up_path, O_WRONLY | O_APPEND, error );
   if ( up < 0 ) {
     ::close( down );
     return false;
-  }
-
-  for ( int fd : { down, up } ) {
-    const int flags = fcntl( fd, F_GETFL, 0 );
-    if ( flags < 0 || fcntl( fd, F_SETFL, flags | O_NONBLOCK ) < 0 ) {
-      *error = std::string( "cannot set O_NONBLOCK: " ) + strerror( errno );
-      ::close( down );
-      ::close( up );
-      return false;
-    }
   }
 
   g_down_fd = down;
@@ -170,15 +160,6 @@ int bridge_down_fd( void )
 int bridge_up_fd( void )
 {
   return g_up_fd;
-}
-
-bool set_nonblocking( int fd )
-{
-  const int flags = fcntl( fd, F_GETFL, 0 );
-  if ( flags < 0 ) {
-    return false;
-  }
-  return fcntl( fd, F_SETFL, flags | O_NONBLOCK ) == 0;
 }
 
 int poll_fds( const int* fds, const int* events, int* revents, int count, int timeout_ms )

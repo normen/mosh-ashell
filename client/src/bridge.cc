@@ -163,8 +163,8 @@ bool Channel::fill( void )
       continue;
     }
     if ( got == 0 ) {
-      fail( "bridge closed the connection" );
-      return false;
+      /* End of the file: nothing has been written since the last pass. */
+      break;
     }
     if ( errno == EAGAIN || errno == EWOULDBLOCK ) {
       break;

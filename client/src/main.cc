@@ -2,7 +2,7 @@
  * mosh-client for a-Shell: command-line entry point.
  *
  * The client speaks mosh's protocol to a mosh-server, but it never touches a
- * socket: datagrams travel over the two FIFOs of a bridge process (see
+ * socket: datagrams travel over the two channel files of a bridge process (see
  * client/src/bridge.h and runtime/bridge/mosh-bridge.py). The terminal is the
  * process's own stdin and stdout.
  */
@@ -80,8 +80,8 @@ static void print_usage( FILE* file, const char* argv0 )
   fprintf( file,
            "\nUsage: %s --bridge-down PATH --bridge-up PATH --key KEY [options] [IP PORT]\n"
            "\n"
-           "  --bridge-down PATH   FIFO the bridge writes to (bridge -> client)\n"
-           "  --bridge-up PATH     FIFO the client writes to (client -> bridge)\n"
+           "  --bridge-down PATH   file the bridge appends frames to (bridge -> client)\n"
+           "  --bridge-up PATH     file the client appends frames to (client -> bridge)\n"
            "  --key KEY            22-character base64 session key (or $MOSH_KEY)\n"
            "  --mtu BYTES          application datagram MTU (default %d)\n"
            "  --predict MODE       always, never, adaptive or experimental\n"

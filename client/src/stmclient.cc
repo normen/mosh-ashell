@@ -30,6 +30,10 @@ using namespace Network;
    WebAssembly commands, so the size is polled. */
 static const uint64_t RESIZE_POLL_MS = 250;
 
+/* How often the bridge's channel files are read. They cannot block and poll
+   does not report them, so the pass itself is the wait. */
+static const int CHANNEL_POLL_MS = 20;
+
 /* With -v, the first few passes of the event loop announce where they are, so
    that a client which stops making progress says where it stopped. */
 #define TRACE_LOOP( ... )                              \
@@ -436,22 +440,9 @@ bool STMClient::main( void )
 
   bridge::Channel& channel = bridge::channel();
   const int stdin_fd = STDIN_FILENO;
-  const int down_fd = channel.down_fd();
-  const int up_fd = channel.up_fd();
   uint64_t pending_since = 0;
 
-  /*
-   * Reading the terminal is the same story as reading the bridge: try it on
-   * every pass when we can do so without blocking, and otherwise wait for
-   * poll. Without this the client would miss keystrokes on hosts whose poll
-   * does not report a pipe as ready.
-   */
-  const bool stdin_nonblocking = platform::set_nonblocking( stdin_fd );
-  if ( verbose ) {
-    fprintf( stderr, "mosh: terminal input is %s\n", stdin_nonblocking ? "non-blocking" : "polled" );
-  }
-
-  enum { kStdin = 0, kDown = 1, kUp = 2 };
+  enum { kStdin = 0 };
 
   while ( 1 ) {
     try {
@@ -483,48 +474,37 @@ bool STMClient::main( void )
         wait_time = std::min( 250, wait_time );
       }
 
-      /* poll for events */
-      int fds[3];
-      int events[3];
-      int revents[3] = { 0, 0, 0 };
-      int count = 0;
+      /*
+       * Only the terminal is polled. The bridge's channel is a pair of regular
+       * files, which cannot block and which poll does not report as ready, so
+       * it is read on every pass and the pass itself is what waits for it.
+       */
+      int fds[1];
+      int events[1];
+      int revents[1] = { 0 };
 
       fds[kStdin] = stdin_fd;
       events[kStdin] = platform::kPollIn;
-      count++;
-
-      fds[kDown] = down_fd;
-      events[kDown] = platform::kPollIn;
-      count++;
-
-      /* The bridge's read end is only polled while we have frames queued. */
-      const bool polling_up = channel.has_pending();
-      if ( polling_up ) {
-        fds[kUp] = up_fd;
-        events[kUp] = platform::kPollOut;
-        count++;
-      }
 
       const uint64_t now = timestamp();
       const int until_resize = ( next_resize_check > now ) ? static_cast<int>( next_resize_check - now ) : 0;
       wait_time = std::min( wait_time, until_resize );
+      wait_time = std::min( wait_time, CHANNEL_POLL_MS );
 
-      const int active_fds = platform::poll_fds( fds, events, revents, count, wait_time );
+      const int active_fds = platform::poll_fds( fds, events, revents, 1, wait_time );
       if ( active_fds < 0 ) {
         perror( "poll" );
         break;
       }
-      TRACE_LOOP( "poll returned %d (stdin=%d down=%d up=%d)\n", active_fds, revents[kStdin],
-                  revents[kDown], polling_up ? revents[kUp] : -1 );
+      TRACE_LOOP( "poll returned %d (stdin=%d)\n", active_fds, revents[kStdin] );
 
       /* mosh's timestamp is a cache that Select refreshes once per wait. */
       freeze_timestamp();
 
       /*
-       * Datagrams and control messages from the bridge. The FIFO is read on
-       * every pass, not only when poll reports it readable: a-Shell's host
-       * does not always report a FIFO as ready, and a missed wake-up here
-       * means the client never acknowledges the server.
+       * Datagrams and control messages from the bridge. The channel is a pair
+       * of regular files, so reading it cannot block and needs no readiness
+       * notification; every pass reads what has been written since the last.
        */
       if ( !channel.fill() ) {
         bridge_error = channel.error();
@@ -541,7 +521,7 @@ bool STMClient::main( void )
       }
 
       /* input from the user needs to be fed to the network */
-      if ( stdin_nonblocking || ( revents[kStdin] & ( platform::kPollIn | platform::kPollHup ) ) ) {
+      if ( revents[kStdin] & ( platform::kPollIn | platform::kPollHup ) ) {
         TRACE_LOOP( "reading the terminal\n" );
         const ssize_t bytes_read = ::read( stdin_fd, input_buffer_.data(), input_buffer_.size() );
         TRACE_LOOP( "terminal read %zd\n", bytes_read );
@@ -565,11 +545,6 @@ bool STMClient::main( void )
             network->start_shutdown();
           }
         }
-      }
-
-      if ( polling_up && ( revents[kUp] & ( platform::kPollErr | platform::kPollHup ) ) ) {
-        bridge_error = "bridge closed the connection";
-        break;
       }
 
       /* resize */

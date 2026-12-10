@@ -35,12 +35,12 @@ int g_up_fd = -1;
 
 const uint64_t kClockUserdata = ~static_cast<uint64_t>( 0 );
 
-/* The launcher creates the FIFOs just before the pipeline starts, so a short
-   retry covers the window in which they do not exist yet. */
-int open_fifo( const std::string& path, std::string* error )
+/* The launcher creates the channel files just before the pipeline starts, so a
+   short retry covers the window in which they do not exist yet. */
+int open_channel( const std::string& path, int flags, std::string* error )
 {
   for ( int attempt = 0; attempt < 50; attempt++ ) {
-    const int fd = ::open( path.c_str(), O_RDWR );
+    const int fd = ::open( path.c_str(), flags );
     if ( fd >= 0 ) {
       return fd;
     }
@@ -54,12 +54,6 @@ int open_fifo( const std::string& path, std::string* error )
 }
 
 } /* namespace */
-
-bool set_nonblocking( int fd )
-{
-  return __wasi_fd_fdstat_set_flags( static_cast<__wasi_fd_t>( fd ), __WASI_FDFLAGS_NONBLOCK )
-         == __WASI_ERRNO_SUCCESS;
-}
 
 uint64_t now_ms( void )
 {
@@ -108,25 +102,18 @@ bool open_bridge( const std::string& down_path, const std::string& up_path, std:
   close_bridge();
 
   /*
-   * Both descriptors are opened read-write. A FIFO opened O_RDWR never blocks
-   * and never reports end-of-file, so neither side can hang waiting for the
-   * other to show up; the client learns that the bridge is gone from its own
-   * terminal output stream, which the bridge relays.
+   * Regular files, not FIFOs: reading one never blocks and needs no
+   * non-blocking mode, neither of which a-Shell's host provides for a FIFO.
+   * The client reads the down file from its own offset and appends to the up
+   * file; the bridge does the mirror image.
    */
-  const int down = open_fifo( down_path, error );
+  const int down = open_channel( down_path, O_RDONLY, error );
   if ( down < 0 ) {
     return false;
   }
-  const int up = open_fifo( up_path, error );
+  const int up = open_channel( up_path, O_WRONLY | O_APPEND, error );
   if ( up < 0 ) {
     ::close( down );
-    return false;
-  }
-
-  if ( !set_nonblocking( down ) || !set_nonblocking( up ) ) {
-    *error = "cannot switch the bridge descriptors to non-blocking mode";
-    ::close( down );
-    ::close( up );
     return false;
   }
 

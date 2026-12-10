@@ -2,13 +2,15 @@
  * Framed channel between the mosh client and the UDP bridge.
  *
  * WebAssembly has no sockets, so a small native process (runtime/bridge/mosh-bridge.py)
- * owns the UDP socket and relays datagrams over two FIFOs:
+ * owns the UDP socket and relays datagrams over two files:
  *
- *   down: bridge -> client
- *   up:   client -> bridge
+ *   down: bridge -> client   the client reads it from its own offset
+ *   up:   client -> bridge   the client appends to it
  *
- * Both sides open both FIFOs read-write, so neither open ever blocks and
- * neither side ever sees end-of-file on them.
+ * They are regular files, not FIFOs. A read from a regular file returns
+ * whatever has been written so far and never blocks, which is what a-Shell's
+ * host needs: it does not report a FIFO as readable to poll, and it does not
+ * honour non-blocking mode on one either.
  *
  * Both are byte streams, so every message is framed:
  *
@@ -36,7 +38,8 @@
  * part of from descriptor 0. Terminal output therefore travels as 'T' frames
  * and the bridge writes it to the terminal.
  *
- * Both descriptors are non-blocking; the event loop polls them.
+ * Both are byte streams, so every message is framed, and the client reads the
+ * down file on every pass of its event loop.
  */
 
 #ifndef MOSH_ASHELL_BRIDGE_H
@@ -71,7 +74,7 @@ class Channel
 public:
   Channel() = default;
 
-  /* Opens both FIFOs and switches them to non-blocking mode. */
+  /* Opens both channel files. */
   bool open( const std::string& down_path, const std::string& up_path );
   void close( void );
 
@@ -86,7 +89,7 @@ public:
   bool has_pending( void ) const { return out_offset_ < out_.size(); }
   size_t pending_bytes( void ) const { return out_.size() - out_offset_; }
 
-  /* Writes as much of the queue as the FIFO accepts right now. */
+  /* Writes as much of the queue as the file takes right now. */
   bool flush( void );
 
   /* Reads whatever is available and decodes frames. Datagram frames go to the

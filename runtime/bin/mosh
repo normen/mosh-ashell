@@ -201,17 +201,16 @@ note "server at $ip:$udp_server_port, key $key"
 
 # ---- run the client and the UDP bridge as a pipeline ---------------------
 
-down="$workdir/down.fifo"
-up="$workdir/up.fifo"
+down="$workdir/down.channel"
+up="$workdir/up.channel"
 
-# Both sides open the FIFOs read-write, so nothing ever blocks on them; create
-# them here so that neither side has to wait for the other to do it.
-python3 -c 'import os, sys
+# The channel is a pair of regular files, not FIFOs: a-Shell's host neither
+# reports a FIFO as readable to poll nor honours non-blocking mode on one, so
+# a read from a FIFO would block forever. Create them here so that neither side
+# has to wait for the other to do it.
+python3 -c 'import sys
 for path in sys.argv[1:]:
-    try:
-        os.mkfifo(path, 0o600)
-    except FileExistsError:
-        pass' "$down" "$up" || die "cannot create the FIFOs in $workdir"
+    open(path, "ab").close()' "$down" "$up" || die "cannot create the channel files in $workdir"
 
 client_args="--bridge-down $down --bridge-up $up --key $key"
 [ -n "$predict" ] && client_args="$client_args --predict $predict"

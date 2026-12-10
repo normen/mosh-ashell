@@ -22,7 +22,7 @@ owns the UDP socket and relays datagrams to and from the client.
   │    frames ─────┼──────────────────┐      │              │
   │                │                  ▼      │              │
   │  python3 mosh-bridge.py ──────────┘      │              │
-  │    terminal out ◄── two FIFOs ◄──► UDP ◄─┼─── UDP ─────►│
+  │    terminal out ◄── two files ◄──► UDP ◄─┼─── UDP ─────►│
   └───────────────────────────────────┘      └──────────────┘
 ```
 
@@ -131,18 +131,20 @@ default: `escape .` quits, `escape escape` sends the escape key itself.
 ### Why a bridge
 
 WASI has no sockets, and none of a-Shell's three WebAssembly runtimes provides
-them. The client therefore speaks mosh's protocol over two FIFOs to a native
+them. The client therefore speaks mosh's protocol over two files to a native
 process that owns the UDP socket:
 
-- `down`, bridge → client,
-- `up`, client → bridge.
+- `down`, bridge → client, which the client reads from its own offset,
+- `up`, client → bridge, which the client appends to.
 
-Both sides open both FIFOs read-write, so neither open ever blocks and neither
-side ever sees end-of-file on them. The bridge learns that the client is gone
-from its `Q` frame or from an idle timeout; the client learns that the bridge is
-gone from its `E` frame or from a queue that stops draining. The bridge exits
-with the status the client reports in its `Q` frame, so the launcher can use
-the pipeline's exit status.
+They are regular files, not FIFOs. A read from a regular file returns whatever
+has been written so far and never blocks, which is what a-Shell's host needs:
+it does not report a FIFO as readable to `poll`, and it does not honour
+non-blocking mode on one either, so a read from a FIFO waits forever. The
+bridge learns that the client is gone from its `Q` frame or from an idle
+timeout; the client learns that the bridge is gone from its `E` frame or from a
+queue that stops draining. The bridge exits with the status the client reports
+in its `Q` frame, so the launcher can use the pipeline's exit status.
 
 Both are byte streams, so every message is framed:
 
@@ -245,16 +247,15 @@ and prediction engine. A stock `mosh-server` cannot tell the difference.
 A device has run the package as far as the bridge exchanging UDP with
 `mosh-server`: the install works, the launcher's ssh login works (including the
 pseudo terminal and the single remote-command operand), it parses the server's
-greeting, `wasmkit` runs the client, the client reaches the bridge over the
-FIFOs, and the bridge receives the server's datagrams. The device also showed
-four things that shaped the design:
+greeting, `wasmkit` runs the client, and the bridge receives the server's
+datagrams. The device also showed four things that shaped the design:
 
 - a-Shell's shell has no background jobs;
 - it has no `cut`;
 - it does not redirect `read(0)` to the command's stdin;
-- and its host did not report the client's FIFO as readable to `poll`, so the
-  client never picked up the server's datagrams. It now reads the bridge's
-  FIFO on every pass instead of waiting for `poll`.
+- and its host neither reports a FIFO as readable to `poll` nor honours
+  non-blocking mode on one, so the client could not read the bridge's frames.
+  The channel is now a pair of regular files, which cannot block.
 
 What has not run on a device yet:
 

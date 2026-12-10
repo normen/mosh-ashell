@@ -222,8 +222,8 @@ def main():
         raise SystemExit("mosh-server is not installed; this test needs a real mosh server")
 
     workdir = tempfile.mkdtemp(prefix="mosh-e2e-")
-    down = os.path.join(workdir, "down.fifo")
-    up = os.path.join(workdir, "up.fifo")
+    down = os.path.join(workdir, "down.channel")
+    up = os.path.join(workdir, "up.channel")
 
     server = None
     session = None
@@ -235,12 +235,9 @@ def main():
         if args.verbose:
             print("mosh-server on port %d, key %s" % (udp_port, key))
 
-        # The launcher creates the FIFOs before the pipeline starts.
+        # The launcher creates the channel files before the pipeline starts.
         for path in (down, up):
-            try:
-                os.mkfifo(path, 0o600)
-            except FileExistsError:
-                pass
+            open(path, "ab").close()
 
         env = dict(os.environ)
         env["TERM"] = "xterm-256color"

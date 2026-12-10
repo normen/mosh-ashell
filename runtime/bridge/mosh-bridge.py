@@ -3,9 +3,9 @@
 
 WebAssembly commands in a-Shell cannot open sockets, so this small process
 owns the UDP socket and relays datagrams to and from the mosh client over two
-FIFOs. It is the only part of the mosh package that touches the network.
+files. It is the only part of the mosh package that touches the network.
 
-    mosh-bridge.py --host HOST --port PORT --down DOWN_FIFO --up UP_FIFO
+    mosh-bridge.py --host HOST --port PORT --down DOWN_FILE --up UP_FILE
                    [--connect-timeout SECONDS] [--idle-timeout SECONDS] [-v]
 
 The launcher runs the client and the bridge as the two halves of a pipeline:
@@ -17,15 +17,19 @@ is the only way to run two commands at once. The pipeline carries nothing,
 though: a-Shell hands a command its streams as thread_stdin and thread_stdout
 instead of as descriptors 0 and 1, and it redirects writes only. Reading
 descriptor 0 would read the app's stdin, not the pipe, so everything travels
-over the FIFOs:
+over the two files:
 
-    down  bridge -> client   the bridge writes frames
-    up    client -> bridge   the bridge reads frames
+    down  bridge -> client   the bridge appends frames
+    up    client -> bridge   the bridge reads frames from its own offset
 
-Both FIFOs are opened read-write by both sides, so neither open ever blocks and
-neither side ever sees end-of-file on them. The bridge learns that the client
-is gone from its Q frame, or from an idle timeout; the client learns that the
-bridge is gone from its E frame, or from a queue that stops draining.
+They are regular files, not FIFOs: a-Shell's host neither reports a FIFO as
+readable to poll nor honours non-blocking mode on one, so a read from a FIFO
+would block forever. A read from a regular file returns whatever has been
+written so far, and never blocks.
+
+The bridge learns that the client is gone from its Q frame, or from an idle
+timeout; the client learns that the bridge is gone from its E frame, or from a
+queue that stops draining.
 
 Every message is framed:
 
@@ -73,7 +77,9 @@ FRAME_OVERSIZE = ord("S")
 HEADER = struct.Struct(">BI")
 MAX_FRAME = 1 << 20
 MAX_PENDING = 4 << 20
+MAX_FILE = 256 << 20
 READ_CHUNK = 65536
+POLL_INTERVAL = 0.02
 
 STDOUT_FD = 1
 
@@ -88,13 +94,13 @@ class Bridge:
     def __init__(self, args):
         self.args = args
         self.verbose = args.verbose
-        self.down_fd = -1
-        self.up_fd = -1
+        self.down = None
+        self.up = None
+        self.up_offset = 0
         self.sock = None
         self.inbox = bytearray()
         self.outbox = bytearray()
         self.tty_outbox = bytearray()
-        self.created = []
         self.client_seen = False
         self.client_status = None
         self.stopping = False
@@ -108,24 +114,12 @@ class Bridge:
 
     # -- setup ----------------------------------------------------------
 
-    def prepare_fifo(self, path):
-        try:
-            mode = os.stat(path).st_mode
-        except FileNotFoundError:
-            os.mkfifo(path, 0o600)
-            self.created.append(path)
-            return
-        if not (mode & 0o170000 == 0o010000):
-            raise RuntimeError("%s exists and is not a FIFO" % path)
-
-    def open_fifos(self):
-        self.prepare_fifo(self.args.down)
-        self.prepare_fifo(self.args.up)
-
-        # O_RDWR on both: never blocks, never reports end-of-file. The client
-        # tells us when it is done.
-        self.down_fd = os.open(self.args.down, os.O_RDWR | os.O_NONBLOCK)
-        self.up_fd = os.open(self.args.up, os.O_RDWR | os.O_NONBLOCK)
+    def open_channels(self):
+        # Append to the down file, read the up file from our own offset. Both
+        # are regular files, so nothing here can block.
+        self.down = open(self.args.down, "ab", buffering=0)
+        self.up = open(self.args.up, "rb", buffering=0)
+        self.up_offset = 0
 
     def open_socket(self):
         if self.sock is not None:
@@ -156,17 +150,13 @@ class Bridge:
         """Writes queued frames to the client and queued output to the terminal."""
         while self.outbox:
             try:
-                written = os.write(self.down_fd, self.outbox)
-            except BlockingIOError:
-                break
+                written = self.down.write(self.outbox)
             except OSError as error:
-                if error.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
-                    break
                 if error.errno == errno.EINTR:
                     continue
                 self.fail("cannot write to the client: %s" % error.strerror)
                 return False
-            if written <= 0:
+            if not written:
                 break
             del self.outbox[:written]
             self.bytes_to_client += written
@@ -206,17 +196,18 @@ class Bridge:
     # -- client -> network ----------------------------------------------
 
     def read_client(self):
+        """Reads whatever the client has appended since the last pass."""
         try:
-            chunk = os.read(self.up_fd, READ_CHUNK)
-        except BlockingIOError:
-            return True
+            self.up.seek(self.up_offset)
+            chunk = self.up.read(READ_CHUNK)
         except OSError as error:
-            if error.errno in (errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR):
+            if error.errno == errno.EINTR:
                 return True
             self.fail("cannot read from the client: %s" % error.strerror)
             return False
 
         if chunk:
+            self.up_offset += len(chunk)
             self.inbox += chunk
             self.last_client_activity = time.monotonic()
         return self.decode_client_frames()
@@ -292,14 +283,16 @@ class Bridge:
         return True
 
     def drain_client_frames(self):
-        """Reads whatever the client left in the FIFO, for its exit status."""
+        """Reads whatever the client left in the file, for its exit status."""
         for _ in range(64):
             try:
-                chunk = os.read(self.up_fd, READ_CHUNK)
+                self.up.seek(self.up_offset)
+                chunk = self.up.read(READ_CHUNK)
             except OSError:
                 return
             if not chunk:
                 return
+            self.up_offset += len(chunk)
             self.inbox += chunk
             if not self.decode_client_frames():
                 return
@@ -325,8 +318,6 @@ class Bridge:
         self.queue(FRAME_DATAGRAM, payload)
         return True
 
-    # -- main loop ------------------------------------------------------
-
     def restore_terminal(self):
         """Puts the terminal back the way mosh's display leaves it.
 
@@ -345,8 +336,10 @@ class Bridge:
         except OSError:
             pass
 
+    # -- main loop ------------------------------------------------------
+
     def run(self):
-        self.open_fifos()
+        self.open_channels()
         self.open_socket()
 
         deadline = time.monotonic() + self.args.connect_timeout
@@ -355,14 +348,9 @@ class Bridge:
             if not self.flush():
                 break
 
-            readable = [self.up_fd, self.sock]
-            writable = []
-            if self.outbox:
-                writable.append(self.down_fd)
-            if self.tty_outbox:
-                writable.append(STDOUT_FD)
-
-            timeout = None
+            # The channel files are read every pass; the socket is what we
+            # wait on, in short slices so the files are not left behind.
+            timeout = POLL_INTERVAL
             if not self.client_seen:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -372,7 +360,7 @@ class Bridge:
                     )
                     self.exit_status = 1
                     break
-                timeout = remaining
+                timeout = min(timeout, remaining)
             else:
                 # mosh sends an acknowledgement at least every few seconds, so
                 # a long silence means the client is gone.
@@ -380,19 +368,19 @@ class Bridge:
                 if idle <= 0:
                     self.fail("no traffic from the client for %d seconds" % self.args.idle_timeout)
                     break
-                timeout = idle
+                timeout = min(timeout, idle)
 
             try:
-                ready_read, ready_write, _ = select.select(readable, writable, [], timeout)
+                ready_read, _, _ = select.select([self.sock], [], [], timeout)
             except InterruptedError:
                 continue
             except OSError as error:
                 self.fail("select failed: %s" % error.strerror)
                 break
 
-            if self.up_fd in ready_read and not self.read_client():
+            if not self.read_client():
                 break
-            if self.sock in ready_read and not self.read_network():
+            if ready_read and not self.read_network():
                 break
 
         self.drain_client_frames()
@@ -419,17 +407,12 @@ class Bridge:
                 self.sock.close()
             except OSError:
                 pass
-        for fd in (self.down_fd, self.up_fd):
-            if fd >= 0:
+        for handle in (self.down, self.up):
+            if handle is not None:
                 try:
-                    os.close(fd)
+                    handle.close()
                 except OSError:
                     pass
-        for path in self.created:
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
 
 
 def parse_args(argv):
@@ -439,8 +422,8 @@ def parse_args(argv):
     )
     parser.add_argument("--host", required=True, help="server address or host name")
     parser.add_argument("--port", required=True, type=int, help="server UDP port")
-    parser.add_argument("--down", required=True, help="FIFO the bridge writes frames to")
-    parser.add_argument("--up", required=True, help="FIFO the bridge reads frames from")
+    parser.add_argument("--down", required=True, help="file the bridge appends frames to")
+    parser.add_argument("--up", required=True, help="file the bridge reads frames from")
     parser.add_argument(
         "--connect-timeout",
         type=float,
