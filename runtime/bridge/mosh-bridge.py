@@ -320,6 +320,24 @@ class Bridge:
 
     # -- main loop ------------------------------------------------------
 
+    def restore_terminal(self):
+        """Puts the terminal back the way mosh's display leaves it.
+
+        The client switches to the alternate screen buffer. If it dies, or the
+        bridge gives up on it, nobody would undo that and the user would be
+        left staring at an empty screen.
+        """
+        if self.tty_bytes == 0:
+            return
+        sequence = (
+            b"\033[?1049l\033[?1l\033[0m\033[?25h"
+            b"\033[?1003l\033[?1002l\033[?1001l\033[?1000l"
+        )
+        try:
+            os.write(STDOUT_FD, sequence)
+        except OSError:
+            pass
+
     def run(self):
         self.open_fifos()
         self.open_socket()
@@ -378,6 +396,7 @@ class Bridge:
             self.verbose,
         )
 
+        self.restore_terminal()
         self.cleanup()
 
         if self.exit_status != 0:
