@@ -182,7 +182,7 @@ if [ "$use_remote_ip" = yes ]; then
 fi
 
 # Pass the remote banner on, the way mosh does.
-grep -v '^MOSH ' "$bootstrap" >&2
+show_banner
 
 note "server at $ip:$udp_server_port, key $key"
 
