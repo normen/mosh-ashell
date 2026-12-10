@@ -111,6 +111,10 @@ class Bridge:
         self.client_status = None
         self.stopping = False
         self.exit_status = 0
+        self.datagrams_in = 0
+        self.datagrams_out = 0
+        self.tty_bytes = 0
+        self.tty_announced = False
 
     # -- setup ----------------------------------------------------------
 
@@ -248,6 +252,7 @@ class Bridge:
             log("client connected", self.verbose)
 
         if ftype == FRAME_DATAGRAM:
+            self.datagrams_in += 1
             try:
                 self.sock.send(payload)
             except OSError as error:
@@ -320,6 +325,11 @@ class Bridge:
             self.stopping = True
             return False
 
+        if not self.tty_announced:
+            self.tty_announced = True
+            log("relaying the client's terminal output", self.verbose)
+
+        self.tty_bytes += len(chunk)
         self.tty_outbox += chunk
         if len(self.tty_outbox) > MAX_PENDING:
             self.fail("the terminal is not consuming output")
@@ -343,6 +353,7 @@ class Bridge:
             self.fail("the client is not reading (outbound queue full)")
             return False
 
+        self.datagrams_out += 1
         self.queue(FRAME_DATAGRAM, payload)
         return True
 
@@ -397,6 +408,12 @@ class Bridge:
             # The client may have reported its exit status just before it
             # closed the pipe.
             self.drain_client_frames()
+
+        log(
+            "%d datagrams from the client, %d from the server, %d bytes of terminal output"
+            % (self.datagrams_in, self.datagrams_out, self.tty_bytes),
+            self.verbose,
+        )
 
         self.cleanup()
 
