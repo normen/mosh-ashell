@@ -62,6 +62,7 @@ bool Channel::open( const std::string& down_path, const std::string& up_path )
   datagrams_.clear();
   control_.clear();
   scratch_.assign( kReadChunk, 0 );
+  last_progress_ms_ = platform::now_ms();
   return true;
 }
 
@@ -100,12 +101,26 @@ bool Channel::queue( uint8_t type, const std::string& payload )
     return false;
   }
 
+  if ( !has_pending() ) {
+    /* The clock for "has this queue moved" starts when it stops being empty. */
+    last_progress_ms_ = platform::now_ms();
+  }
+
   append_header( &out_, type, static_cast<uint32_t>( payload.size() ) );
   out_.append( payload );
   if ( type == kFrameDatagram ) {
     datagrams_out_++;
   }
   return true;
+}
+
+bool Channel::stalled( uint64_t timeout_ms ) const
+{
+  if ( !has_pending() ) {
+    return false;
+  }
+  const uint64_t now = platform::now_ms();
+  return now > last_progress_ms_ && ( now - last_progress_ms_ ) > timeout_ms;
 }
 
 bool Channel::flush( void )
@@ -122,6 +137,7 @@ bool Channel::flush( void )
     const ssize_t written = ::write( up_fd_, out_.data() + out_offset_, out_.size() - out_offset_ );
     if ( written > 0 ) {
       out_offset_ += static_cast<size_t>( written );
+      last_progress_ms_ = platform::now_ms();
       continue;
     }
     if ( written < 0 && ( errno == EAGAIN || errno == EWOULDBLOCK ) ) {

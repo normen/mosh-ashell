@@ -440,7 +440,6 @@ bool STMClient::main( void )
 
   bridge::Channel& channel = bridge::channel();
   const int stdin_fd = STDIN_FILENO;
-  uint64_t pending_since = 0;
 
   enum { kStdin = 0 };
 
@@ -455,16 +454,12 @@ bool STMClient::main( void )
         break;
       }
 
-      /* A queue that never drains means the bridge stopped reading. */
-      if ( channel.has_pending() ) {
-        if ( pending_since == 0 ) {
-          pending_since = timestamp();
-        } else if ( timestamp() - pending_since > 10000 ) {
-          bridge_error = "the UDP bridge stopped reading";
-          break;
-        }
-      } else {
-        pending_since = 0;
+      /* Frames that sit in the queue without moving mean the bridge stopped
+         reading. Queuing more is not progress, so a busy screen does not look
+         like a stalled bridge. */
+      if ( channel.stalled( 10000 ) ) {
+        bridge_error = "the UDP bridge stopped reading";
+        break;
       }
 
       int wait_time = std::min( network->wait_time(), overlays.wait_time() );

@@ -89,6 +89,14 @@ public:
   bool has_pending( void ) const { return out_offset_ < out_.size(); }
   size_t pending_bytes( void ) const { return out_.size() - out_offset_; }
 
+  /*
+   * True when frames have been queued for longer than `timeout_ms` without the
+   * queue moving: no byte has been written since it was last empty. Queuing
+   * more frames does not count as progress, so a busy screen does not look
+   * like a bridge that stopped reading.
+   */
+  bool stalled( uint64_t timeout_ms ) const;
+
   /* Writes as much of the queue as the file takes right now. */
   bool flush( void );
 
@@ -133,6 +141,7 @@ private:
   bool dead_ = false;
   std::string error_;
   bool oversize_ = false;
+  uint64_t last_progress_ms_ = 0;
 
   uint64_t datagrams_in_ = 0;
   uint64_t datagrams_out_ = 0;
