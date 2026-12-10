@@ -1,0 +1,14 @@
+#! /bin/sh
+#
+# Uninstall the mosh package (run by "pkg remove mosh").
+
+set -eu
+
+rm -f "$HOME/Documents/bin/mosh"
+rm -f "$HOME/Documents/bin/mosh-client.wasm3"
+rm -rf "$HOME/Documents/lib/mosh"
+rm -f "$HOME/Library/man/man1/mosh.1"
+
+mandocdb "$HOME/Library/man" >/dev/null 2>&1 || true
+
+echo "mosh removed"

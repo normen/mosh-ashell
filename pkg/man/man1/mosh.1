@@ -1,0 +1,167 @@
+.TH MOSH 1 "December 2026" "mosh 1.4.0" "a-Shell"
+.SH NAME
+mosh \- mobile shell, for a-Shell
+.SH SYNOPSIS
+.B mosh
+.RI [ options ]
+.RI [ user@ ] host
+.RI [ command ...]
+.SH DESCRIPTION
+.B mosh
+is a remote terminal application that keeps a session alive across network
+changes, suspends and high-latency links. It replaces ssh's transport with a
+state-synchronisation protocol over UDP, and predicts what the remote terminal
+is about to show so that typing stays responsive.
+.PP
+This is the a-Shell port. The client is a WebAssembly command that a-Shell runs
+with
+.BR wasmkit ;
+because WebAssembly has no sockets, a small Python process
+.RB ( mosh-bridge.py )
+owns the UDP socket and relays datagrams to and from the client over two
+FIFOs. The launcher script hides all of that: it logs in over ssh, starts
+.B mosh-server
+on the remote host, reads the UDP port and session key out of the server's
+greeting, starts the bridge and then runs the client in the foreground.
+.PP
+.B mosh
+needs
+.B mosh-server
+on the remote host, python3 in a-Shell, and iOS 18 or later (a-Shell's
+.B wasmkit
+is not available before that).
+.SH OPTIONS
+.TP
+.BI \-p " PORT"
+Use
+.I PORT
+for the ssh connection.
+.TP
+.BI \-i " FILE"
+Identity file for ssh.
+.TP
+.BI \-o " OPTION"
+Pass an option to ssh. May be repeated.
+.TP
+.BI \-\-ssh= COMMAND
+The ssh command to run. Default:
+.BR ssh .
+.TP
+.B \-\-no\-ssh\-pty
+Do not allocate a pseudo terminal for the ssh login. Some servers need one,
+some refuse it; mosh's own launcher allocates one by default.
+.TP
+.BI \-\-server= PATH
+The
+.B mosh-server
+binary to run on the remote host. Default:
+.BR mosh-server .
+.TP
+.BI \-\-port= PORT [: PORT2 ]
+UDP port, or port range, for
+.BR mosh-server .
+Use this when only certain UDP ports are forwarded to the server.
+.TP
+.BI \-\-colors= NUMBER
+Number of colors the remote terminal should assume. Default: 256.
+.TP
+.BI \-\-predict= MODE
+Prediction mode:
+.BR always ,
+.BR never ,
+.B adaptive
+or
+.BR experimental .
+The default is adaptive.
+.TP
+.B \-\-remote\-ip
+Connect to the address the server reports in
+.BR $SSH_CONNECTION ,
+instead of to the host name. Useful when the two differ, for example behind a
+NAT.
+.TP
+.B \-v
+Verbose: report the bootstrap, the bridge and the protocol activity on stderr.
+.TP
+.B \-\-version
+Print the version and exit.
+.TP
+.B \-\-help
+Print a usage summary and exit.
+.PP
+Everything after the host is run on the remote host instead of a login shell,
+exactly as with mosh:
+.PP
+.RS
+.B mosh normen@example.com \-\- tmux attach
+.RE
+.SH ESCAPE SEQUENCE
+mosh's escape key is Ctrl-^ (0x1E) by default; set
+.B MOSH_ESCAPE_KEY
+to a single character to change it.
+.TP
+.B escape .
+Quit, and ask the server to shut the session down.
+.TP
+.B escape escape
+Send the escape key itself.
+.PP
+The upstream
+.B "escape Ctrl-Z"
+(suspend) is not available: a WebAssembly command cannot be suspended.
+.SH ENVIRONMENT
+.TP
+.B MOSH_ESCAPE_KEY
+The escape key, as a single character. An empty value disables it.
+.TP
+.B MOSH_PREDICTION_DISPLAY
+Default prediction mode.
+.TP
+.B MOSH_PREDICTION_OVERWRITE
+Set to
+.B yes
+to let predictions overwrite existing screen content.
+.TP
+.B MOSH_TITLE_NOPREFIX
+Set to any value to keep mosh from prefixing the window title with
+.BR "[mosh] " .
+.TP
+.B MOSH_NO_TERM_INIT
+Set to any value to keep mosh from switching to the alternate screen buffer.
+.TP
+.B LANG
+Passed to
+.B mosh-server
+so that the remote session uses the same locale.
+.SH FILES
+.TP
+.I ~/Documents/bin/mosh
+The launcher script installed by the package.
+.TP
+.I ~/Documents/bin/mosh-client.wasm3
+The mosh client.
+.TP
+.I ~/Documents/lib/mosh/mosh-bridge.py
+The UDP bridge.
+.SH EXIT STATUS
+.B mosh
+exits with the status of the client: 0 when the session shut down cleanly.
+.SH EXAMPLES
+.PP
+.RS
+.B mosh example.com
+.br
+.B mosh -p 2222 -i ~/.ssh/id_ed25519 normen@example.com
+.br
+.B mosh --predict=always example.com -- htop
+.RE
+.SH SEE ALSO
+.BR ssh (1),
+.BR mosh-server (1)
+.PP
+mosh was written by Keith Winstein and contributors; see
+.UR https://mosh.org
+.UE .
+This port keeps mosh's protocol implementation and terminal emulation, and
+replaces its socket, terminal and event-loop layers. See the project README
+for the details.

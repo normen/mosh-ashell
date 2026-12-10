@@ -1,0 +1,101 @@
+#! /bin/sh
+#
+# a-Shell package: mosh
+#
+# Installs
+#   ~/Documents/bin/mosh                 the launcher script
+#   ~/Documents/bin/mosh-client.wasm3    the mosh client (run with wasmkit)
+#   ~/Documents/lib/mosh/mosh-bridge.py  the UDP bridge
+#   ~/Library/man/man1/mosh.1            the manual page
+#
+# The client is a WebAssembly command; a-Shell runs it with `wasmkit`, which
+# needs iOS 18 or later.
+
+set -eu
+
+# Where the binaries come from. Override with PKG_ASSET_SERVER to install from
+# a fork or a local server; the default is this repository's release.
+asset_server="${PKG_ASSET_SERVER:-https://github.com/normen/ashell/releases/download/0.1}"
+version="${MOSH_VERSION:-0.1}"
+
+client_name=mosh-client.wasm3
+client_sha256="${MOSH_CLIENT_SHA256:-}"
+
+bin_dir="$HOME/Documents/bin"
+lib_dir="$HOME/Documents/lib/mosh"
+man_dir="$HOME/Library/man/man1"
+pkg_dir="$HOME/Documents/.pkg"
+
+say() {
+    echo "mosh: $*"
+}
+
+fail() {
+    echo "mosh: $*" >&2
+    exit 1
+}
+
+# a-Shell names its digest commands sha256 and md5, not sha256sum, so the
+# checksum is computed with python3, which the bridge needs anyway.
+sha256_of() {
+    python3 -c 'import hashlib, sys
+with open(sys.argv[1], "rb") as handle:
+    print(hashlib.sha256(handle.read()).hexdigest())' "$1"
+}
+
+# a-Shell resolves commands through its own table, so ask for the command file
+# it publishes in $APPDIR/bin as well as for the command itself.
+have() {
+    [ -x "$APPDIR/bin/$1" ] || command -v "$1" >/dev/null 2>&1
+}
+
+have curl || fail "curl is not available"
+have python3 || fail "python3 is not available; the UDP bridge needs it"
+have wasmkit || say "warning: wasmkit is not available; mosh needs iOS 18 or later"
+
+mkdir -p "$bin_dir" "$lib_dir" "$man_dir" "$pkg_dir"
+
+say "downloading the mosh client"
+curl -fL --silent --show-error "$asset_server/$client_name" -o "$bin_dir/$client_name" --create-dirs
+chmod +x "$bin_dir/$client_name"
+
+if [ -n "$client_sha256" ]; then
+    say "verifying the mosh client"
+    got=$(sha256_of "$bin_dir/$client_name") || fail "cannot checksum $client_name"
+    [ "$got" = "$client_sha256" ] || fail "checksum mismatch for $client_name (got $got)"
+else
+    say "no checksum configured; skipping verification"
+fi
+
+say "downloading the UDP bridge"
+curl -fL --silent --show-error \
+    "https://raw.githubusercontent.com/normen/ashell/main/runtime/bridge/mosh-bridge.py" \
+    -o "$lib_dir/mosh-bridge.py" --create-dirs
+chmod +x "$lib_dir/mosh-bridge.py"
+
+say "installing the launcher"
+curl -fL --silent --show-error \
+    "https://raw.githubusercontent.com/normen/ashell/main/runtime/bin/mosh" \
+    -o "$bin_dir/mosh" --create-dirs
+chmod +x "$bin_dir/mosh"
+
+say "downloading the manual page"
+curl -fL --silent --show-error \
+    "https://raw.githubusercontent.com/normen/ashell/main/pkg/man/man1/mosh.1" \
+    -o "$man_dir/mosh.1" --create-dirs
+mandocdb "$HOME/Library/man" >/dev/null 2>&1 || true
+
+say "downloading the uninstall information"
+curl -fL --silent --show-error \
+    "https://raw.githubusercontent.com/normen/ashell/main/pkg/uninstall/mosh" \
+    -o "$pkg_dir/mosh" --create-dirs
+
+cat <<'EOF'
+
+mosh is installed.
+
+    mosh [options] [user@]host [command...]
+
+It needs mosh-server on the remote host, python3 for the UDP bridge, and
+iOS 18 or later for a-Shell's wasmkit. Run 'man mosh' for the details.
+EOF

@@ -1,0 +1,37 @@
+mosh for a-Shell
+Copyright (C) 2026 the contributors
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. See LICENSE.
+
+Every file in this repository is covered by that licence, except where a file
+says otherwise. The client is a derivative of mosh and could not be licensed
+any other way; the bridge, the launcher and the package scripts are separate
+programs that only talk to it over FIFOs, pipes and ssh, and could be
+relicensed if you want to.
+
+Third-party components
+=======================
+
+mosh (https://github.com/mobile-shell/mosh)
+    Copyright 2012 Keith Winstein and contributors.
+    GPL-3.0-or-later; see client/mosh/COPYING.
+
+    The client in client/mosh/ is vendored unmodified from commit
+    decd9b705eb81626f694335b8d5940538beb06da. The files under client/src/ and
+    client/compat/ are derived from mosh's client and are covered by the same
+    licence.
+
+zlib (https://zlib.net)
+    Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler.
+    Zlib licence; see .deps/zlib/zlib-LICENSE after scripts/fetch-zlib.sh has
+    run. zlib is compiled into the WebAssembly build only; it is not
+    redistributed in this repository.
+
+a-Shell host interface (https://github.com/holzschu/WasmKitCommand)
+    client/include/ashell.h declares the two imports a-Shell's `wasmkit`
+    command provides in the module "ashell_v1" (tty_raw, tty_size). The
+    declarations are written to match that host ABI; the repository does not
+    carry a licence file.

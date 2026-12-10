@@ -1,0 +1,132 @@
+/*
+ * Framed datagram channel between the mosh client and the UDP bridge.
+ *
+ * WebAssembly has no sockets, so a small native process (runtime/bridge/mosh-bridge.py)
+ * owns the UDP socket and relays datagrams over two FIFOs:
+ *
+ *   down: bridge -> client   the client opens it O_RDONLY
+ *   up:   client -> bridge   the client opens it O_WRONLY
+ *
+ * Both are byte streams, so every datagram is framed:
+ *
+ *   +------+------------------+-----------------+
+ *   | type | length (u32 BE)  | payload         |
+ *   +------+------------------+-----------------+
+ *
+ * Client to bridge:
+ *   'D' datagram to send over UDP
+ *   'R' rebind the UDP socket (mosh's port hopping)
+ *   'H' hello, sent once the channel is open
+ *   'Q' the client is exiting
+ *
+ * Bridge to client:
+ *   'D' datagram received from UDP
+ *   'E' the bridge is terminating, payload is a UTF-8 message
+ *   'W' a non-fatal problem, payload is a UTF-8 message
+ *   'S' the last datagram did not fit the path MTU, no payload
+ *   'H' the bridge's greeting, payload is a UTF-8 message
+ *
+ * Both descriptors are non-blocking; the event loop polls them.
+ */
+
+#ifndef MOSH_ASHELL_BRIDGE_H
+#define MOSH_ASHELL_BRIDGE_H
+
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <string>
+#include <vector>
+
+namespace bridge {
+
+enum FrameType : uint8_t {
+  kFrameDatagram = 'D',
+  kFrameRebind = 'R',
+  kFrameHello = 'H',
+  kFrameQuit = 'Q',
+  kFrameError = 'E',
+  kFrameWarning = 'W',
+  kFrameOversize = 'S',
+};
+
+struct Frame {
+  uint8_t type = 0;
+  std::string payload;
+};
+
+class Channel
+{
+public:
+  Channel() = default;
+
+  /* Opens both FIFOs and switches them to non-blocking mode. */
+  bool open( const std::string& down_path, const std::string& up_path );
+  void close( void );
+
+  bool is_open( void ) const { return down_fd_ >= 0 && up_fd_ >= 0; }
+  int down_fd( void ) const { return down_fd_; }
+  int up_fd( void ) const { return up_fd_; }
+
+  /* Queues a frame. Returns false when the bridge is gone or the queue is
+     full; error() then says why. */
+  bool queue( uint8_t type, const std::string& payload );
+
+  bool has_pending( void ) const { return out_offset_ < out_.size(); }
+  size_t pending_bytes( void ) const { return out_.size() - out_offset_; }
+
+  /* Writes as much of the queue as the FIFO accepts right now. */
+  bool flush( void );
+
+  /* Reads whatever is available and decodes frames. Datagram frames go to the
+     datagram queue, everything else to the control queue. */
+  bool fill( void );
+
+  bool has_datagram( void ) const { return !datagrams_.empty(); }
+  bool pop_datagram( std::string* out );
+
+  bool has_control( void ) const { return !control_.empty(); }
+  bool pop_control( Frame* out );
+
+  /* True once for every 'S' frame the bridge sent since the last call. */
+  bool take_oversize_warning( void );
+
+  bool dead( void ) const { return dead_; }
+  const std::string& error( void ) const { return error_; }
+
+  /* Frames received and sent, for --verbose diagnostics. */
+  uint64_t datagrams_in( void ) const { return datagrams_in_; }
+  uint64_t datagrams_out( void ) const { return datagrams_out_; }
+
+private:
+  void fail( const std::string& why );
+
+  int down_fd_ = -1;
+  int up_fd_ = -1;
+
+  std::string in_;
+  size_t in_offset_ = 0;
+
+  std::string out_;
+  size_t out_offset_ = 0;
+
+  /* Read scratch space. A WebAssembly stack is small, so this is on the heap. */
+  std::vector<char> scratch_;
+
+  std::deque<std::string> datagrams_;
+  std::deque<Frame> control_;
+
+  bool dead_ = false;
+  std::string error_;
+  bool oversize_ = false;
+
+  uint64_t datagrams_in_ = 0;
+  uint64_t datagrams_out_ = 0;
+};
+
+/* The process-wide channel the network layer sends through. */
+Channel& channel( void );
+
+} /* namespace bridge */
+
+#endif /* MOSH_ASHELL_BRIDGE_H */

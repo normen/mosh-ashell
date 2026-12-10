@@ -1,0 +1,14 @@
+# Build output
+client/build/
+
+# Downloaded dependencies (zlib sources for the WebAssembly build)
+.deps/
+
+# Editor and OS noise
+*.o
+*.swp
+.DS_Store
+
+# Python bytecode
+__pycache__/
+*.pyc

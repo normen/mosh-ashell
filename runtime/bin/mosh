@@ -1,0 +1,208 @@
+#!/bin/sh
+#
+# mosh: connect to a remote host with mosh, from a-Shell.
+#
+# The mosh client itself is a WebAssembly command (mosh-client.wasm3) that
+# cannot open sockets, so this script
+#
+#   1. logs in over ssh and starts mosh-server on the remote host,
+#   2. reads the UDP port and session key out of mosh-server's greeting,
+#   3. starts the UDP bridge (mosh-bridge.py) in the background,
+#   4. runs the client in the foreground, attached to the terminal.
+#
+# Usage: mosh [options] [user@]host [command...]
+
+set -u
+
+mosh_version="1.4.0"
+bin_dir="$HOME/Documents/bin"
+lib_dir="$HOME/Documents/lib/mosh"
+client="$bin_dir/mosh-client.wasm3"
+bridge="$lib_dir/mosh-bridge.py"
+
+ssh_command="ssh"
+ssh_port=""
+identity=""
+ssh_options=""
+ssh_pty=yes
+server="mosh-server"
+udp_port=""
+predict=""
+use_remote_ip=no
+verbose=0
+colors="256"
+
+usage() {
+    cat <<EOF
+Usage: mosh [options] [user@]host [command...]
+
+Options:
+  -p PORT              ssh port
+  -i FILE              identity file for ssh
+  -o OPTION            pass an option to ssh (repeatable)
+  --ssh=COMMAND        ssh command to run (default: ssh)
+  --no-ssh-pty         do not allocate a pseudo terminal for the ssh login
+  --server=PATH        mosh-server to run on the remote host
+  --port=PORT[:PORT2]  UDP port, or port range, for mosh-server
+  --colors=NUMBER      colors the remote terminal should assume (default: 256)
+  --predict=MODE       always, never, adaptive or experimental
+  --remote-ip          connect to the address the server sees, not to the
+                       host name (useful when the two differ)
+  -v                   verbose
+  --version, --help
+
+Everything after the host is run as the remote command instead of a login
+shell, exactly like mosh.
+
+Requires iOS 18 or later (the client runs under a-Shell's wasmkit), python3
+for the UDP bridge, and mosh-server on the remote host.
+EOF
+}
+
+die() {
+    echo "mosh: $*" >&2
+    exit 1
+}
+
+note() {
+    [ "$verbose" -gt 0 ] && echo "mosh: $*" >&2
+    return 0
+}
+
+# a-Shell resolves commands through its own table, so ask for the command file
+# it publishes in $APPDIR/bin as well as for the command itself.
+have() {
+    [ -x "$APPDIR/bin/$1" ] || command -v "$1" >/dev/null 2>&1
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -p) [ $# -ge 2 ] || die "-p needs an argument"; ssh_port="$2"; shift 2 ;;
+        -i) [ $# -ge 2 ] || die "-i needs an argument"; identity="$2"; shift 2 ;;
+        -o) [ $# -ge 2 ] || die "-o needs an argument"; ssh_options="$ssh_options -o $2"; shift 2 ;;
+        --ssh=*) ssh_command="${1#--ssh=}"; shift ;;
+        --no-ssh-pty) ssh_pty=no; shift ;;
+        --server=*) server="${1#--server=}"; shift ;;
+        --port=*) udp_port="${1#--port=}"; shift ;;
+        --colors=*) colors="${1#--colors=}"; shift ;;
+        --predict=*) predict="${1#--predict=}"; shift ;;
+        --remote-ip) use_remote_ip=yes; shift ;;
+        -v|--verbose) verbose=$((verbose + 1)); shift ;;
+        --version) echo "mosh $mosh_version (a-Shell)"; exit 0 ;;
+        --help|-h) usage; exit 0 ;;
+        --) shift; break ;;
+        -*) die "unknown option $1 (try --help)" ;;
+        *) break ;;
+    esac
+done
+
+[ $# -ge 1 ] || { usage >&2; exit 1; }
+
+target="$1"
+shift
+remote_command="$*"
+
+[ -f "$client" ] || die "$client is missing; install the package with 'pkg install mosh'"
+[ -f "$bridge" ] || die "$bridge is missing; install the package with 'pkg install mosh'"
+have wasmkit || die "wasmkit is not available; a-Shell needs iOS 18 or later"
+have python3 || die "python3 is not available; the UDP bridge needs it"
+
+tmpdir="${TMPDIR:-$HOME/tmp}"
+workdir="$tmpdir/mosh-$$"
+mkdir -p "$workdir" || die "cannot create $workdir"
+
+cleanup() {
+    rm -rf "$workdir"
+}
+trap cleanup EXIT
+
+# ---- start mosh-server over ssh ------------------------------------------
+
+server_args="new -c $colors"
+[ -n "$udp_port" ] && server_args="$server_args -p $udp_port"
+server_args="$server_args -l LANG=${LANG:-en_US.UTF-8}"
+[ -n "$remote_command" ] && server_args="$server_args -- $remote_command"
+
+remote="$server $server_args"
+if [ "$use_remote_ip" = yes ]; then
+    # Ask the server which address it sees. The user's shell may not be
+    # POSIX-compatible, so invoke sh explicitly.
+    remote="sh -c 'printf \"\\nMOSH SSH_CONNECTION %s\\n\" \"\$SSH_CONNECTION\"' ; $remote"
+fi
+
+ssh_args=""
+[ -n "$ssh_port" ] && ssh_args="$ssh_args -p $ssh_port"
+[ -n "$identity" ] && ssh_args="$ssh_args -i $identity"
+ssh_args="$ssh_args $ssh_options"
+[ "$ssh_pty" = yes ] && ssh_args="$ssh_args -tt"
+
+note "starting $server on $target"
+# shellcheck disable=SC2086
+"$ssh_command" -n $ssh_args "$target" -- "$remote" >"$workdir/bootstrap" 2>&1
+ssh_status=$?
+
+bootstrap="$workdir/bootstrap"
+
+connect_line=$(sed -n 's/^MOSH CONNECT \([0-9][0-9]*\) \([A-Za-z0-9/+]\{22\}\)[ 	]*$/\1 \2/p' "$bootstrap" | head -n 1)
+if [ -z "$connect_line" ]; then
+    # Show the user what the remote side said; it usually explains the problem.
+    grep -v '^MOSH ' "$bootstrap" >&2
+    [ "$ssh_status" -eq 0 ] || echo "mosh: ssh exited with status $ssh_status" >&2
+    die "did not find the mosh-server startup message (is mosh installed on the server?)"
+fi
+
+udp_server_port=${connect_line%% *}
+key=${connect_line#* }
+
+ip="$target"
+case "$ip" in
+    *@*) ip=${ip#*@} ;;
+esac
+if [ "$use_remote_ip" = yes ]; then
+    server_ip=$(sed -n 's/^MOSH SSH_CONNECTION [^ ]* [^ ]* \([^ ]*\) [^ ]*$/\1/p' "$bootstrap" | head -n 1)
+    [ -n "$server_ip" ] || die "the server did not report its address"
+    ip="$server_ip"
+fi
+
+# Pass the remote banner on, the way mosh does.
+grep -v '^MOSH ' "$bootstrap" >&2
+
+note "server at $ip:$udp_server_port, key $key"
+
+# ---- start the UDP bridge ------------------------------------------------
+
+down="$workdir/down.fifo"
+up="$workdir/up.fifo"
+ready="$workdir/ready"
+
+python3 "$bridge" \
+    --host "$ip" \
+    --port "$udp_server_port" \
+    --down "$down" \
+    --up "$up" \
+    --ready "$ready" \
+    --connect-timeout 30 &
+
+tries=0
+while [ ! -f "$ready" ]; do
+    tries=$((tries + 1))
+    if [ "$tries" -gt 150 ]; then
+        die "the UDP bridge did not start"
+    fi
+    # a-Shell's sleep takes fractions; fall back to whole seconds if it does not.
+    sleep 0.1 2>/dev/null || sleep 1
+done
+
+# ---- run the client ------------------------------------------------------
+
+client_args="--bridge-down $down --bridge-up $up --key $key"
+[ -n "$predict" ] && client_args="$client_args --predict $predict"
+[ "$verbose" -gt 0 ] && client_args="$client_args -v"
+
+# shellcheck disable=SC2086
+wasmkit "$client" $client_args "$ip" "$udp_server_port"
+status=$?
+
+# The bridge notices that the client closed its end of the FIFO and exits on
+# its own; a-Shell has no kill command, so there is nothing to wait for.
+exit "$status"
