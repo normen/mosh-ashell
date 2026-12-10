@@ -155,6 +155,11 @@ show_banner() {
 # assuming where the line starts or ends.
 connect_line=$(tr -d '\r' <"$bootstrap" | grep -o 'MOSH CONNECT [0-9][0-9]* [^ ][^ ]*' | head -n 1)
 if [ -z "$connect_line" ]; then
+    # a-Shell allows only a few ssh commands at once, and a slot is not
+    # returned when a login is interrupted instead of finishing.
+    if grep -q 'Too many instances' "$bootstrap"; then
+        die "a-Shell has no free ssh slot; restart a-Shell (it has no ps or kill) and try again"
+    fi
     # Show the user what the remote side said; it usually explains the problem.
     show_banner
     [ "$ssh_status" -eq 0 ] || echo "mosh: ssh exited with status $ssh_status" >&2
