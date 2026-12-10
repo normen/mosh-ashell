@@ -61,14 +61,19 @@ socket.
 The repository doubles as a `pkg` server. Point a-Shell at it and install:
 
 ```sh
-PKG_SERVER=https://raw.githubusercontent.com/normen/mosh-ashell/main/pkg pkg install mosh
+export PKG_SERVER=https://raw.githubusercontent.com/normen/mosh-ashell/main/pkg/
+pkg install mosh
 ```
 
-The URL must not end with a slash: `pkg` appends `/list` and `/packages/NAME`
-to it, so with one it asks for `pkg//list`, which GitHub answers with a
-redirect that the device's `curl` has to follow. `Package mosh not found` is
-also what `pkg` says when `PKG_SERVER` is not set at all, because the default
-catalogue does not carry mosh.
+Set the variable with `export` on its own line. a-Shell does not hand a
+`VAR=value command` prefix to a script, so `PKG_SERVER=… pkg install mosh`
+leaves `pkg` with its default catalogue and it reports `Package mosh not found`
+— the same message it gives when `PKG_SERVER` is not set at all.
+
+The trailing slash is what a-Shell's own default server uses: `pkg` appends
+`/list` and `/packages/NAME`, so the request becomes `pkg//list`, which GitHub
+answers with a redirect that a-Shell's `curl` follows. Without the slash it asks
+for `pkg/list` directly; both work.
 
 If `pkg` keeps failing, install the same package without it:
 
@@ -79,6 +84,13 @@ curl -fsSL https://raw.githubusercontent.com/normen/mosh-ashell/main/pkg/install
 `raw.githubusercontent.com` caches the `main` branch for five minutes, so a fix
 that was just pushed may not be visible yet. When you need a specific version
 right away, fetch it from the commit instead:
+
+```sh
+export PKG_SERVER=https://raw.githubusercontent.com/normen/mosh-ashell/COMMIT/pkg/
+pkg install mosh
+```
+
+or, for a single file:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/normen/mosh-ashell/COMMIT/runtime/bin/mosh -o ~/Documents/bin/mosh
@@ -98,9 +110,9 @@ takes the asset base URL from `PKG_ASSET_SERVER` and the expected checksum from
 `MOSH_CLIENT_SHA256`, so a fork can serve its own build:
 
 ```sh
-PKG_ASSET_SERVER=https://github.com/OWNER/REPO/releases/download/0.1 \
-MOSH_CLIENT_SHA256=<sha256 of mosh-client.wasm3> \
-PKG_SERVER=https://raw.githubusercontent.com/OWNER/REPO/main/pkg \
+export PKG_ASSET_SERVER=https://github.com/OWNER/REPO/releases/download/0.1
+export MOSH_CLIENT_SHA256=<sha256 of mosh-client.wasm3>
+export PKG_SERVER=https://raw.githubusercontent.com/OWNER/REPO/main/pkg/
 pkg install mosh
 ```
 
