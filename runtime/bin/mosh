@@ -51,6 +51,15 @@ Options:
   -v                   verbose
   --version, --help
 
+Options may come before or after the host, the way mosh itself accepts them,
+and an option that takes a value may be written as --name=value or as
+--name value. --server may be a whole command, not just a path:
+--server "docker exec -i mosh mosh-server".
+
+Put -- in front of a remote command that contains dashes of its own, so that
+"mosh host -- ls -l" runs ls on the remote host instead of -l being read as an
+option of mosh.
+
 Everything after the host is run as the remote command instead of a login
 shell, exactly like mosh.
 
@@ -75,24 +84,62 @@ have() {
     [ -x "$APPDIR/bin/$1" ] || command -v "$1" >/dev/null 2>&1
 }
 
-while [ $# -gt 0 ]; do
+# Options may come before or after the host, the way mosh itself accepts them.
+# An argument that is not an option is moved to the end of the argument list
+# while the options are consumed from the front, so what is left keeps its
+# order and becomes the host and the remote command. `args_left` counts the
+# arguments that have not been looked at yet, so an option can never take a
+# value that has already been set aside as part of the host or the command.
+args_left=$#
+seen_host=no
+while [ "$args_left" -gt 0 ]; do
     case "$1" in
-        -p) [ $# -ge 2 ] || die "-p needs an argument"; ssh_port="$2"; shift 2 ;;
-        -i) [ $# -ge 2 ] || die "-i needs an argument"; identity="$2"; shift 2 ;;
-        -o) [ $# -ge 2 ] || die "-o needs an argument"; ssh_options="$ssh_options -o $2"; shift 2 ;;
-        --ssh=*) ssh_command="${1#--ssh=}"; shift ;;
-        --no-ssh-pty) ssh_pty=no; shift ;;
-        --server=*) server="${1#--server=}"; shift ;;
-        --port=*) udp_port="${1#--port=}"; shift ;;
-        --colors=*) colors="${1#--colors=}"; shift ;;
-        --predict=*) predict="${1#--predict=}"; shift ;;
-        --remote-ip) use_remote_ip=yes; shift ;;
-        -v|--verbose) verbose=$((verbose + 1)); shift ;;
+        -p) [ "$args_left" -ge 2 ] || die "-p needs an argument"; ssh_port="$2"; shift 2; args_left=$((args_left - 2)) ;;
+        -i) [ "$args_left" -ge 2 ] || die "-i needs an argument"; identity="$2"; shift 2; args_left=$((args_left - 2)) ;;
+        -o) [ "$args_left" -ge 2 ] || die "-o needs an argument"; ssh_options="$ssh_options -o $2"; shift 2; args_left=$((args_left - 2)) ;;
+        --ssh=*) ssh_command="${1#--ssh=}"; shift; args_left=$((args_left - 1)) ;;
+        --ssh) [ "$args_left" -ge 2 ] || die "--ssh needs an argument"; ssh_command="$2"; shift 2; args_left=$((args_left - 2)) ;;
+        --no-ssh-pty) ssh_pty=no; shift; args_left=$((args_left - 1)) ;;
+        --server=*) server="${1#--server=}"; shift; args_left=$((args_left - 1)) ;;
+        --server) [ "$args_left" -ge 2 ] || die "--server needs an argument"; server="$2"; shift 2; args_left=$((args_left - 2)) ;;
+        --port=*) udp_port="${1#--port=}"; shift; args_left=$((args_left - 1)) ;;
+        --port) [ "$args_left" -ge 2 ] || die "--port needs an argument"; udp_port="$2"; shift 2; args_left=$((args_left - 2)) ;;
+        --colors=*) colors="${1#--colors=}"; shift; args_left=$((args_left - 1)) ;;
+        --colors) [ "$args_left" -ge 2 ] || die "--colors needs an argument"; colors="$2"; shift 2; args_left=$((args_left - 2)) ;;
+        --predict=*) predict="${1#--predict=}"; shift; args_left=$((args_left - 1)) ;;
+        --predict) [ "$args_left" -ge 2 ] || die "--predict needs an argument"; predict="$2"; shift 2; args_left=$((args_left - 2)) ;;
+        --remote-ip) use_remote_ip=yes; shift; args_left=$((args_left - 1)) ;;
+        -v|--verbose) verbose=$((verbose + 1)); shift; args_left=$((args_left - 1)) ;;
         --version) echo "mosh $mosh_version (a-Shell)"; exit 0 ;;
         --help|-h) usage; exit 0 ;;
-        --) shift; break ;;
-        -*) die "unknown option $1 (try --help)" ;;
-        *) break ;;
+        --)
+            shift
+            args_left=$((args_left - 1))
+            # Everything after -- is taken literally.
+            while [ "$args_left" -gt 0 ]; do
+                arg=$1
+                shift
+                set -- "$@" "$arg"
+                args_left=$((args_left - 1))
+            done
+            ;;
+        -*)
+            # Before the host an unknown option is a mistake; after it, it is
+            # part of the remote command, which is what it always was.
+            [ "$seen_host" = yes ] || die "unknown option $1 (try --help)"
+            note "passing $1 to the remote command"
+            arg=$1
+            shift
+            set -- "$@" "$arg"
+            args_left=$((args_left - 1))
+            ;;
+        *)
+            seen_host=yes
+            arg=$1
+            shift
+            set -- "$@" "$arg"
+            args_left=$((args_left - 1))
+            ;;
     esac
 done
 

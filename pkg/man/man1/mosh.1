@@ -56,6 +56,9 @@ The
 .B mosh-server
 binary to run on the remote host. Default:
 .BR mosh-server .
+It may be a whole command rather than a path, for example
+.BR --server= "docker exec -i mosh mosh-server"
+, which is what a server that only runs mosh inside a container needs.
 .TP
 .BI \-\-port= PORT [: PORT2 ]
 UDP port, or port range, for
@@ -88,6 +91,23 @@ Print the version and exit.
 .TP
 .B \-\-help
 Print a usage summary and exit.
+.PP
+Options may be given before or after the host, the way mosh itself accepts
+them, and an option that takes a value may be written as
+.BI \-\-name= value
+or as
+.BI \-\-name " value"
+.
+.PP
+Put
+.B \-\-
+in front of a remote command that contains dashes of its own, so that
+.B "mosh host \-\- ls \-l"
+runs
+.B ls
+on the remote host rather than reading
+.B \-l
+as an option of mosh.
 .PP
 Everything after the host is run on the remote host instead of a login shell,
 exactly as with mosh:

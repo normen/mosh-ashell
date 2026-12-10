@@ -31,6 +31,10 @@ echo "== channel load test"
 client/build/test_channel runtime/bridge/mosh-bridge.py
 
 echo
+echo "== launcher options"
+sh tests/test_launcher.sh
+
+echo
 echo "== end-to-end test, native client"
 python3 tests/e2e.py --client client/build/native/mosh-client
 
