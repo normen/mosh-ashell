@@ -52,6 +52,17 @@ The repository doubles as a `pkg` server. Point a-Shell at it and install:
 PKG_SERVER=https://raw.githubusercontent.com/normen/mosh-ashell/main/pkg/ pkg install mosh
 ```
 
+The URL has to end with a slash: `pkg` appends `list` and `packages/NAME` to
+it, so without one GitHub answers 404 and `pkg` reports
+`Package mosh not found`. The same message appears when `PKG_SERVER` is not
+set at all, because the default catalogue does not carry mosh.
+
+If `pkg` keeps failing, install the same package without it:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/normen/mosh-ashell/main/pkg/install.sh | sh
+```
+
 That installs
 
 - `~/Documents/bin/mosh`, the launcher script,
