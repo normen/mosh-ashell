@@ -1,0 +1,134 @@
+name: release
+
+# A release is a tag. Push one and the client is built, tested and published,
+# and the package script is pointed at the new asset:
+#
+#   git tag 0.9 && git push origin 0.9
+#
+# The release step is idempotent: re-running the workflow for a tag that
+# already has a release replaces the asset instead of failing.
+
+on:
+  push:
+    tags:
+      - '[0-9]*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build and test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install what the tests need
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mosh zlib1g-dev
+
+      - name: Fetch the zlib sources
+        run: ./scripts/fetch-zlib.sh
+
+      - name: Install wasi-sdk
+        run: |
+          curl -fsSL -o /tmp/wasi-sdk.tar.gz \
+            https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-33/wasi-sdk-33.0-x86_64-linux.tar.gz
+          sudo tar xzf /tmp/wasi-sdk.tar.gz -C /opt
+          echo "WASI_SDK=/opt/wasi-sdk-33.0-x86_64-linux" >> "$GITHUB_ENV"
+
+      - name: Build and test
+        run: scripts/test.sh
+
+      - name: Stage the client
+        run: |
+          mkdir -p dist
+          cp client/build/wasm/mosh-client.wasm dist/mosh-client.wasm3
+          (cd dist && sha256sum mosh-client.wasm3 > mosh-client.wasm3.sha256)
+          cat dist/mosh-client.wasm3.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mosh-client
+          path: dist/
+
+  release:
+    name: publish
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: mosh-client
+          path: dist
+
+      - name: Write the release notes
+        env:
+          TAG: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          checksum=$(cut -d' ' -f1 dist/mosh-client.wasm3.sha256)
+          {
+            echo "mosh-client for a-Shell, built from \`$SHA\`."
+            echo
+            echo "    mosh-client.wasm3  sha256 $checksum"
+            echo
+            echo "Install in a-Shell:"
+            echo
+            echo "    PKG_SERVER=https://raw.githubusercontent.com/$REPO/main/pkg/ pkg install mosh"
+            echo
+            echo "The client, the bridge and the launcher have to match; the package"
+            echo "installs all three."
+            echo
+            echo "Licence: GPL-3.0-or-later."
+          } > notes.md
+          cat notes.md
+
+      - name: Create or update the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG exists; replacing the asset"
+            gh release upload "$TAG" dist/mosh-client.wasm3 --clobber
+          else
+            gh release create "$TAG" dist/mosh-client.wasm3 --title "$TAG" --notes-file notes.md
+          fi
+
+      - name: Point the package at this client
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          checksum=$(cut -d' ' -f1 dist/mosh-client.wasm3.sha256)
+          git checkout -B main origin/main
+          python3 - "$TAG" "$checksum" <<'PY'
+          import re
+          import sys
+
+          tag, checksum = sys.argv[1], sys.argv[2]
+          path = "pkg/packages/mosh"
+          text = open(path).read()
+
+          text, found = re.subn(r"releases/download/[0-9][0-9.]*", "releases/download/" + tag, text)
+          assert found == 1, "no asset server in " + path
+
+          text, found = re.subn(r"MOSH_CLIENT_SHA256:-[0-9a-f]{64}", "MOSH_CLIENT_SHA256:-" + checksum, text)
+          assert found == 1, "no client checksum in " + path
+
+          open(path, "w").write(text)
+          PY
+          if git diff --quiet -- pkg/packages/mosh; then
+            echo "the package already points at $TAG"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Point the package at the $TAG client" -- pkg/packages/mosh
+          git push origin main

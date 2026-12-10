@@ -378,6 +378,22 @@ bridge and the client on a pty, and checks that
 With `--runner node` it runs the WebAssembly build under Node's WASI, with
 `tests/wasi-runner.js` standing in for a-Shell's `ashell_v1` imports.
 
+## Releasing
+
+A release is a tag. Pushing one runs `.github/workflows/release.yml`, which
+builds the client with wasi-sdk, runs the whole test suite, publishes
+`mosh-client.wasm3` as a GitHub release, and commits the new asset URL and
+checksum into `pkg/packages/mosh` on `main`:
+
+```sh
+git tag 0.9 && git push origin 0.9
+```
+
+Any tag that starts with a digit triggers it. The release step is idempotent,
+so re-running the workflow for a tag that already has a release replaces the
+asset instead of failing. The notes are generated; edit them afterwards if a
+release deserves more than the commit it was built from.
+
 ## Limitations
 
 - No suspend (`escape Ctrl-Z`): a WebAssembly command cannot be suspended.
