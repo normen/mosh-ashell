@@ -102,26 +102,31 @@ def start_server(port):
     return process, int(match.group(1)), match.group(2)
 
 
-def wait_for(path, timeout=15.0):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if os.path.exists(path):
-            return True
-        time.sleep(0.05)
-    return False
-
-
 class Session:
-    """Runs the client on a pty and collects what it writes to the terminal."""
+    """Runs the client and the bridge the way the launcher wires them in a-Shell.
 
-    def __init__(self, argv, env):
+    The client has the pty on its input and writes its terminal output into a
+    pipe; the bridge reads that pipe and writes to the pty, which is how the two
+    run concurrently in a-Shell, where the shell has no background jobs.
+    """
+
+    def __init__(self, client_argv, bridge_argv, env):
         self.master, slave = pty.openpty()
         self.resize(24, 80, fd=slave)
 
-        self.process = subprocess.Popen(
-            argv, stdin=slave, stdout=slave, stderr=slave, env=env, close_fds=True
+        pipe_r, pipe_w = os.pipe()
+
+        self.bridge = subprocess.Popen(
+            bridge_argv, stdin=pipe_r, stdout=slave, stderr=slave, env=env, close_fds=True
         )
+        self.process = subprocess.Popen(
+            client_argv, stdin=slave, stdout=pipe_w, stderr=slave, env=env, close_fds=True
+        )
+
+        os.close(pipe_r)
+        os.close(pipe_w)
         os.close(slave)
+
         self.buffer = ""
         self.closed = False
 
@@ -185,12 +190,20 @@ class Session:
             self.process.kill()
             self.process.wait()
             raise Failure("client did not exit.\n--- output ---\n%s" % self.buffer)
+
+        try:
+            self.bridge.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.bridge.kill()
+            self.bridge.wait()
+            raise Failure("bridge did not exit.\n--- output ---\n%s" % self.buffer)
         finally:
             try:
                 os.close(self.master)
             except OSError:
                 pass
-        return self.process.returncode
+
+        return self.process.returncode, self.bridge.returncode
 
 
 def main():
@@ -211,10 +224,8 @@ def main():
     workdir = tempfile.mkdtemp(prefix="mosh-e2e-")
     down = os.path.join(workdir, "down.fifo")
     up = os.path.join(workdir, "up.fifo")
-    ready = os.path.join(workdir, "ready")
 
     server = None
-    bridge = None
     session = None
     status = 0
 
@@ -223,6 +234,18 @@ def main():
         server, udp_port, key = start_server(port)
         if args.verbose:
             print("mosh-server on port %d, key %s" % (udp_port, key))
+
+        # The launcher creates the FIFOs before the pipeline starts.
+        for path in (down, up):
+            try:
+                os.mkfifo(path, 0o600)
+            except FileExistsError:
+                pass
+
+        env = dict(os.environ)
+        env["TERM"] = "xterm-256color"
+        env["COLUMNS"] = "80"
+        env["LINES"] = "24"
 
         bridge_argv = [
             sys.executable,
@@ -235,22 +258,11 @@ def main():
             down,
             "--up",
             up,
-            "--ready",
-            ready,
             "--connect-timeout",
             "20",
         ]
         if args.verbose:
             bridge_argv.append("-v")
-        bridge = subprocess.Popen(bridge_argv, start_new_session=True)
-
-        if not wait_for(ready):
-            raise Failure("the bridge did not become ready")
-
-        env = dict(os.environ)
-        env["TERM"] = "xterm-256color"
-        env["COLUMNS"] = "80"
-        env["LINES"] = "24"
 
         argv = [args.client]
         if args.runner == "node":
@@ -268,7 +280,7 @@ def main():
             str(udp_port),
         ]
 
-        session = Session(argv, env)
+        session = Session(argv, bridge_argv, env)
 
         # 1. The session comes up and the remote shell echoes and runs commands.
         #    The marker shows up twice: once in the echoed command line, once as
@@ -291,32 +303,36 @@ def main():
         print("ok: large output survived fragmentation")
 
         # 4. Clean shutdown: the remote shell exits, mosh-server closes the
-        #    session and the client acknowledges it.
+        #    session and the client acknowledges it. The bridge then notices
+        #    that the client's end of the pipe is gone and exits with the
+        #    status the client reported.
         session.send("exit\n")
-        code = session.finish()
+        client_code, bridge_code = session.finish()
 
-        if code != 0:
-            raise Failure("client exited with status %d\n--- output ---\n%s" % (code, session.buffer))
+        if client_code != 0:
+            raise Failure(
+                "client exited with status %d\n--- output ---\n%s" % (client_code, session.buffer)
+            )
+        if bridge_code != 0:
+            raise Failure(
+                "bridge exited with status %d\n--- output ---\n%s" % (bridge_code, session.buffer)
+            )
         print("ok: clean shutdown")
     except Failure as failure:
         status = 1
         sys.stderr.write("FAILED: %s\n" % failure)
     finally:
-        for process in (bridge, server):
-            if process is None:
+        processes = [server]
+        if session is not None:
+            processes += [session.process, session.bridge]
+        for process in processes:
+            if process is None or process.poll() is not None:
                 continue
-            if process.poll() is None:
-                try:
-                    os.killpg(os.getpgid(process.pid), signal.SIGTERM)
-                except (ProcessLookupError, PermissionError):
-                    process.send_signal(signal.SIGTERM)
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    try:
-                        os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-                    except (ProcessLookupError, PermissionError):
-                        process.kill()
+            process.send_signal(signal.SIGTERM)
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
         shutil.rmtree(workdir, ignore_errors=True)
 
     return status

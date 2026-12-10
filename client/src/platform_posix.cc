@@ -30,6 +30,24 @@ struct termios g_saved_termios;
 bool g_termios_saved = false;
 bool g_raw_active = false;
 
+/* The launcher creates the FIFOs just before the pipeline starts, so a short
+   retry covers the window in which they do not exist yet. */
+int open_fifo( const std::string& path, std::string* error )
+{
+  for ( int attempt = 0; attempt < 50; attempt++ ) {
+    const int fd = ::open( path.c_str(), O_RDWR );
+    if ( fd >= 0 ) {
+      return fd;
+    }
+    if ( errno != ENOENT ) {
+      break;
+    }
+    sleep_ms( 100 );
+  }
+  *error = "cannot open " + path + ": " + strerror( errno );
+  return -1;
+}
+
 } /* namespace */
 
 uint64_t now_ms( void )
@@ -101,14 +119,18 @@ bool open_bridge( const std::string& down_path, const std::string& up_path, std:
 {
   close_bridge();
 
-  const int down = ::open( down_path.c_str(), O_RDONLY );
+  /*
+   * Both descriptors are opened read-write. A FIFO opened O_RDWR never blocks
+   * and never reports end-of-file, so neither side can hang waiting for the
+   * other to show up; the client learns that the bridge is gone from its own
+   * terminal output stream, which the bridge relays.
+   */
+  const int down = open_fifo( down_path, error );
   if ( down < 0 ) {
-    *error = "cannot open " + down_path + ": " + strerror( errno );
     return false;
   }
-  const int up = ::open( up_path.c_str(), O_WRONLY );
+  const int up = open_fifo( up_path, error );
   if ( up < 0 ) {
-    *error = "cannot open " + up_path + ": " + strerror( errno );
     ::close( down );
     return false;
   }

@@ -15,11 +15,11 @@ set -eu
 
 # Where the files come from. Override with PKG_ASSET_SERVER and
 # MOSH_CLIENT_SHA256 to install from a fork or a local server.
-asset_server="${PKG_ASSET_SERVER:-https://github.com/normen/mosh-ashell/releases/download/0.1}"
+asset_server="${PKG_ASSET_SERVER:-https://github.com/normen/mosh-ashell/releases/download/0.2}"
 repo_raw="https://raw.githubusercontent.com/normen/mosh-ashell/main"
 
 client_name=mosh-client.wasm3
-client_sha256="${MOSH_CLIENT_SHA256:-aaf4c57ea7a4eec465e6281d3e926cd73f257fbc66b89f01454f1ad76fcf0601}"
+client_sha256="${MOSH_CLIENT_SHA256:-7ea46eacedce5bc6901208d86fc159b500e230d17a8eeb42511f7c88158a898c}"
 
 bin_dir="$HOME/Documents/bin"
 lib_dir="$HOME/Documents/lib/mosh"

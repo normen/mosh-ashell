@@ -14,15 +14,20 @@ owns the UDP socket and relays datagrams to and from the client.
 
 ```
   a-Shell                                    remote host
-  ┌───────────────────────────────┐          ┌──────────────┐
-  │ mosh (launcher, sh)           │  ssh     │ mosh-server  │
-  │  ├─ mosh-bridge.py (python3)  │◄────────►│              │
-  │  │    UDP socket ◄────────────┼─── UDP ──┼─────────────►│
-  │  │    two FIFOs               │          │              │
-  │  └─ mosh-client.wasm3 (wasmkit)│         │              │
-  │       terminal ◄──► bridge    │          └──────────────┘
-  └───────────────────────────────┘
+  ┌───────────────────────────────────┐      ┌──────────────┐
+  │ mosh (launcher, sh)               │ ssh  │ mosh-server  │
+  │                                   │◄────►│              │
+  │  wasmkit mosh-client.wasm3 ───────┐      │              │
+  │    terminal in  ▲                 │ pipe │              │
+  │    terminal out│                  ▼      │              │
+  │  python3 mosh-bridge.py ──────────┘      │              │
+  │    two FIFOs ◄──► UDP socket ◄───────────┼─── UDP ─────►│
+  └───────────────────────────────────┘      └──────────────┘
 ```
+
+The client and the bridge are the two halves of one pipeline: the client keeps
+the terminal on its input and writes its terminal output into the pipe, and the
+bridge relays that to the terminal while it owns the UDP socket.
 
 ## Status
 
@@ -31,8 +36,9 @@ owns the UDP socket and relays datagrams to and from the client.
   trip, resize propagation, output larger than one datagram, and clean
   shutdown. Both builds are exercised by `scripts/test.sh`; the WebAssembly
   build runs under Node's WASI with a stand-in for a-Shell's `ashell_v1`
-  imports.
-- It has **not** been run on an iOS device yet. See
+  imports, wired the way the launcher wires it on the device.
+- On a device the launcher has been run as far as starting `mosh-server`; the
+  client itself has **not** run on a device yet. See
   [What still needs a device](#what-still-needs-a-device) for the exact list.
 
 ## Requirements
@@ -125,8 +131,15 @@ WASI has no sockets, and none of a-Shell's three WebAssembly runtimes provides
 them. The client therefore speaks mosh's protocol over two FIFOs to a native
 process that owns the UDP socket:
 
-- `down`, bridge → client, opened read-only by the client,
-- `up`, client → bridge, opened write-only by the client.
+- `down`, bridge → client,
+- `up`, client → bridge.
+
+Both sides open both FIFOs read-write, so neither open ever blocks and neither
+side ever sees end-of-file on them. Each side learns that the other is gone from
+the pipeline they share instead: the bridge sees end-of-file on its input when
+the client exits, and the client's writes fail when the bridge exits. The
+bridge exits with the status the client reports in its `Q` frame, so the
+launcher can use the pipeline's exit status.
 
 Both are byte streams, so each datagram is framed:
 
@@ -150,6 +163,32 @@ A Python bridge rather than a-Shell's `nc -u` for one reason: `nc` reads at
 most 1024 bytes per call on Apple platforms, while mosh's datagrams are up to
 1252 bytes, and `nc` cannot preserve datagram boundaries on a pipe. The bridge
 does both, and also lets the client ask for a socket rebind.
+
+### Why a pipeline
+
+a-Shell's shell has no background jobs. dash is built with `TARGET_OS_IPHONE`,
+and in that configuration `eval.c` never forks: it takes the `nofork` path for
+every command, so `cmd &` runs `cmd` in the foreground. `ios_system` does not
+parse `&` either. A pipeline is the one way to run two commands at once, which
+is what the client and the bridge need, so the launcher runs
+
+```sh
+wasmkit mosh-client.wasm3 … | python3 mosh-bridge.py …
+```
+
+The client, as the first element of the pipeline, keeps the terminal on its
+input — which is also what `tty_raw` and `tty_size` require — and writes its
+terminal output into the pipe. The bridge, as the last element, writes to the
+terminal.
+
+### Why no `cut`, `kill` or `mktemp`
+
+The launcher and the package scripts only use commands that exist in both
+a-Shell and a-Shell mini: `cat`, `chmod`, `curl`, `grep`, `head`, `mandocdb`,
+`mkdir`, `python3`, `rm`, `sh`, `sleep`, `ssh`, `tr` and `wasmkit`. a-Shell has
+no `cut`, `kill`, `mktemp` or `sha256sum`, so fields are split with shell
+parameter expansion, nothing is killed, and the checksum is computed with
+python3.
 
 ### Why `wasmkit`
 
@@ -193,22 +232,29 @@ and prediction engine. A stock `mosh-server` cannot tell the difference.
 
 ## What still needs a device
 
-Everything below is verified in a-Shell's and WasmKit's sources, but only a
-device can confirm it:
+A device has run the package as far as starting `mosh-server`: the install
+works, the launcher's ssh login works (including the pseudo terminal and the
+single remote-command operand), and it parses the server's greeting. It also
+showed that a-Shell's shell has no background jobs and no `cut`, which is why
+the launcher uses a pipeline and shell parameter expansion.
+
+What has not run on a device yet:
 
 1. `wasmkit` accepts a module built with `-fwasm-exceptions
    -mllvm=-wasm-use-legacy-eh=false` and a 1 MiB stack.
-2. `path_open` on a FIFO works under `wasmkit`, and `poll_oneoff` waits on it.
+2. `path_open` on a FIFO works under `wasmkit`, `poll_oneoff` waits on it, and
+   `fd_fdstat_set_flags` makes it non-blocking.
 3. `ashell_v1.tty_raw` and `tty_size` behave as documented (the Node test
    harness implements them itself).
-4. `os.mkfifo()` and UDP sockets work for python3 inside the app container.
-5. The launcher's background job (`python3 … &`) and `sleep 0.1` work in
-   a-Shell's dash.
-6. a-Shell's `ssh` passes a single remote command operand through unchanged
-   and honours `-n`, `-tt`, `-p`, `-i` and `-o`.
+4. python3 can call `os.mkfifo()` and open a UDP socket inside the app
+   container, and the bridge's `select` loop works on FIFOs, a pipe and a
+   socket at once.
+5. `wasmkit … | python3 …` runs the two commands concurrently, with the first
+   element keeping the terminal on its input.
 
-If something in that list fails, the failure is in the launcher or the bridge,
-not in the client: the client itself is exercised end to end on the host.
+If something in that list fails, the failure is in the launcher, the bridge or
+the host runtime, not in the client's protocol code, which is exercised end to
+end on the host against a real `mosh-server`.
 
 ## Repository layout
 

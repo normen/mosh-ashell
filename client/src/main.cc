@@ -266,7 +266,9 @@ int main( int argc, char* argv[] )
     success = false;
   }
 
-  channel.queue( bridge::kFrameQuit, std::string() );
+  /* Tell the bridge how the session ended, so that the launcher, which sees
+     the bridge's exit status, reports the client's. */
+  channel.queue( bridge::kFrameQuit, success ? std::string( "0" ) : std::string( "1" ) );
   channel.flush();
   channel.close();
 

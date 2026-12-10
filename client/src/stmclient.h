@@ -61,6 +61,12 @@ private:
   /* Set when the bridge reports that it is going away. */
   std::string bridge_error;
 
+  /* Set when writing to the terminal fails, which is how the client learns
+     that the bridge relaying its output has gone away. */
+  bool terminal_write_failed;
+
+  void write_terminal( const char* data, ssize_t len );
+
   void main_init( void );
   void process_network_input( void );
   bool process_user_input( const char* buf, size_t len );

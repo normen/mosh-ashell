@@ -194,40 +194,36 @@ show_banner
 
 note "server at $ip:$udp_server_port, key $key"
 
-# ---- start the UDP bridge ------------------------------------------------
+# ---- run the client and the UDP bridge as a pipeline ---------------------
 
 down="$workdir/down.fifo"
 up="$workdir/up.fifo"
-ready="$workdir/ready"
 
-python3 "$bridge" \
-    --host "$ip" \
-    --port "$udp_server_port" \
-    --down "$down" \
-    --up "$up" \
-    --ready "$ready" \
-    --connect-timeout 30 &
-
-tries=0
-while [ ! -f "$ready" ]; do
-    tries=$((tries + 1))
-    if [ "$tries" -gt 150 ]; then
-        die "the UDP bridge did not start"
-    fi
-    # a-Shell's sleep takes fractions; fall back to whole seconds if it does not.
-    sleep 0.1 2>/dev/null || sleep 1
-done
-
-# ---- run the client ------------------------------------------------------
+# Both sides open the FIFOs read-write, so nothing ever blocks on them; create
+# them here so that neither side has to wait for the other to do it.
+python3 -c 'import os, sys
+for path in sys.argv[1:]:
+    try:
+        os.mkfifo(path, 0o600)
+    except FileExistsError:
+        pass' "$down" "$up" || die "cannot create the FIFOs in $workdir"
 
 client_args="--bridge-down $down --bridge-up $up --key $key"
 [ -n "$predict" ] && client_args="$client_args --predict $predict"
 [ "$verbose" -gt 0 ] && client_args="$client_args -v"
 
+bridge_args="--host $ip --port $udp_server_port --down $down --up $up --connect-timeout 30"
+[ "$verbose" -gt 0 ] && bridge_args="$bridge_args -v"
+
+# a-Shell's shell has no background jobs: dash never forks on iOS, so "&" runs
+# a command in the foreground. A pipeline is the one way to run two commands at
+# once. The client keeps the terminal on its input and writes its terminal
+# output into the pipe; the bridge relays that to the terminal, which is its own
+# standard output, and owns the UDP socket. Each side notices that the other is
+# gone from the pipe, and the bridge exits with the client's status.
+#
 # shellcheck disable=SC2086
-wasmkit "$client" $client_args "$ip" "$udp_server_port"
+wasmkit "$client" $client_args "$ip" "$udp_server_port" | python3 "$bridge" $bridge_args
 status=$?
 
-# The bridge notices that the client closed its end of the FIFO and exits on
-# its own; a-Shell has no kill command, so there is nothing to wait for.
 exit "$status"

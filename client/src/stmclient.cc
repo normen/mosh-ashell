@@ -41,7 +41,7 @@ STMClient::STMClient( const char* s_ip,
     window_cols( 80 ), window_rows( 24 ), next_resize_check( 0 ), input_buffer_( 16384 ), local_framebuffer( 1, 1 ),
     new_state( 1, 1 ), overlays(), network(), display( true ) /* use TERM environment var to initialize display */,
     connecting_notification(), repaint_requested( false ), lf_entered( false ), quit_sequence_started( false ),
-    clean_shutdown( false ), verbose( s_verbose ), bridge_error()
+    clean_shutdown( false ), verbose( s_verbose ), bridge_error(), terminal_write_failed( false )
 {
   if ( predict_mode ) {
     if ( !strcmp( predict_mode, "always" ) ) {
@@ -62,6 +62,13 @@ STMClient::STMClient( const char* s_ip,
   }
 }
 
+void STMClient::write_terminal( const char* data, ssize_t len )
+{
+  if ( swrite( STDOUT_FILENO, data, len ) < 0 ) {
+    terminal_write_failed = true;
+  }
+}
+
 void STMClient::init( void )
 {
   /* Ask for keys without line editing. On hosts that cannot do that (stdin is
@@ -72,7 +79,7 @@ void STMClient::init( void )
   }
 
   /* Put terminal in application-cursor-key mode */
-  swrite( STDOUT_FILENO, display.open().c_str() );
+  write_terminal( display.open().c_str(), -1 );
 
   /* Add our name to window title */
   if ( !getenv( "MOSH_TITLE_NOPREFIX" ) ) {
@@ -164,7 +171,7 @@ void STMClient::shutdown( void )
   output_new_frame();
 
   /* Restore terminal and terminal-driver state */
-  swrite( STDOUT_FILENO, display.close().c_str() );
+  write_terminal( display.close().c_str(), -1 );
   platform::tty_raw( false );
 
   if ( still_connecting() ) {
@@ -199,7 +206,7 @@ void STMClient::main_init( void )
 
   /* initialize screen */
   std::string init = display.new_frame( false, local_framebuffer, local_framebuffer );
-  swrite( STDOUT_FILENO, init.data(), init.size() );
+  write_terminal( init.data(), init.size() );
 
   /* open network */
   Network::UserStream blank;
@@ -229,7 +236,7 @@ void STMClient::output_new_frame( void )
 
   /* calculate minimal difference from where we are */
   const std::string diff( display.new_frame( !repaint_requested, local_framebuffer, new_state ) );
-  swrite( STDOUT_FILENO, diff.data(), diff.size() );
+  write_terminal( diff.data(), diff.size() );
 
   repaint_requested = false;
 
@@ -420,6 +427,13 @@ bool STMClient::main( void )
     try {
       output_new_frame();
 
+      if ( terminal_write_failed ) {
+        /* The bridge relays our output to the terminal; if it is gone, our
+           writes fail and there is nobody left to talk to. */
+        bridge_error = "the terminal output stream closed (the UDP bridge is gone)";
+        break;
+      }
+
       int wait_time = std::min( network->wait_time(), overlays.wait_time() );
 
       /* Handle startup "Connecting..." message */
@@ -430,7 +444,7 @@ bool STMClient::main( void )
       /* poll for events */
       int fds[3];
       int events[3];
-      int revents[3];
+      int revents[3] = { 0, 0, 0 };
       int count = 0;
 
       fds[kStdin] = stdin_fd;
@@ -441,7 +455,9 @@ bool STMClient::main( void )
       events[kDown] = platform::kPollIn;
       count++;
 
-      if ( channel.has_pending() ) {
+      /* The bridge's read end is only polled while we have frames queued. */
+      const bool polling_up = channel.has_pending();
+      if ( polling_up ) {
         fds[kUp] = up_fd;
         events[kUp] = platform::kPollOut;
         count++;
@@ -501,7 +517,7 @@ bool STMClient::main( void )
         }
       }
 
-      if ( revents[kUp] & ( platform::kPollErr | platform::kPollHup ) ) {
+      if ( polling_up && ( revents[kUp] & ( platform::kPollErr | platform::kPollHup ) ) ) {
         bridge_error = "bridge closed the connection";
         break;
       }
