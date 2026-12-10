@@ -65,6 +65,9 @@ private:
      that the bridge relaying its output has gone away. */
   bool terminal_write_failed;
 
+  /* How many loop passes are still traced on stderr with -v. */
+  int trace_budget;
+
   void write_terminal( const char* data, ssize_t len );
 
   void main_init( void );

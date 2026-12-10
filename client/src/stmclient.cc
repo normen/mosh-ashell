@@ -30,6 +30,17 @@ using namespace Network;
    WebAssembly commands, so the size is polled. */
 static const uint64_t RESIZE_POLL_MS = 250;
 
+/* With -v, the first few passes of the event loop announce where they are, so
+   that a client which stops making progress says where it stopped. */
+#define TRACE_LOOP( ... )                              \
+  do {                                                 \
+    if ( verbose && trace_budget > 0 ) {                \
+      trace_budget--;                                   \
+      fprintf( stderr, "[mosh] " __VA_ARGS__ );         \
+      fflush( stderr );                                 \
+    }                                                   \
+  } while ( 0 )
+
 STMClient::STMClient( const char* s_ip,
                       const char* s_port,
                       const char* s_key,
@@ -41,7 +52,8 @@ STMClient::STMClient( const char* s_ip,
     window_cols( 80 ), window_rows( 24 ), next_resize_check( 0 ), input_buffer_( 16384 ), local_framebuffer( 1, 1 ),
     new_state( 1, 1 ), overlays(), network(), display( true ) /* use TERM environment var to initialize display */,
     connecting_notification(), repaint_requested( false ), lf_entered( false ), quit_sequence_started( false ),
-    clean_shutdown( false ), verbose( s_verbose ), bridge_error(), terminal_write_failed( false )
+    clean_shutdown( false ), verbose( s_verbose ), bridge_error(), terminal_write_failed( false ),
+    trace_budget( 12 )
 {
   if ( predict_mode ) {
     if ( !strcmp( predict_mode, "always" ) ) {
@@ -502,6 +514,8 @@ bool STMClient::main( void )
         perror( "poll" );
         break;
       }
+      TRACE_LOOP( "poll returned %d (stdin=%d down=%d up=%d)\n", active_fds, revents[kStdin],
+                  revents[kDown], polling_up ? revents[kUp] : -1 );
 
       /* mosh's timestamp is a cache that Select refreshes once per wait. */
       freeze_timestamp();
@@ -516,6 +530,7 @@ bool STMClient::main( void )
         bridge_error = channel.error();
         break;
       }
+      TRACE_LOOP( "fill done, datagram waiting: %d\n", channel.has_datagram() ? 1 : 0 );
       process_bridge_control();
       if ( !bridge_error.empty() ) {
         break;
@@ -527,7 +542,9 @@ bool STMClient::main( void )
 
       /* input from the user needs to be fed to the network */
       if ( stdin_nonblocking || ( revents[kStdin] & ( platform::kPollIn | platform::kPollHup ) ) ) {
+        TRACE_LOOP( "reading the terminal\n" );
         const ssize_t bytes_read = ::read( stdin_fd, input_buffer_.data(), input_buffer_.size() );
+        TRACE_LOOP( "terminal read %zd\n", bytes_read );
         if ( bytes_read == 0 ) { /* EOF */
           if ( !network->has_remote_addr() ) {
             break;
@@ -594,7 +611,10 @@ bool STMClient::main( void )
         overlays.get_notification_engine().set_notification_string( L"" );
       }
 
+      TRACE_LOOP( "tick\n" );
       network->tick();
+      TRACE_LOOP( "tick done, %llu frames queued\n",
+                  static_cast<unsigned long long>( channel.datagrams_out() ) );
 
       std::string& send_error = network->get_send_error();
       if ( !send_error.empty() ) {
@@ -605,10 +625,12 @@ bool STMClient::main( void )
       }
 
       /* hand the queued frames to the bridge */
+      TRACE_LOOP( "flush, %zu bytes queued\n", channel.pending_bytes() );
       if ( !channel.flush() ) {
         bridge_error = channel.error();
         break;
       }
+      TRACE_LOOP( "flush done\n" );
     } catch ( const Network::NetworkException& e ) {
       if ( !network->shutdown_in_progress() ) {
         overlays.get_notification_engine().set_network_error( e.what() );
