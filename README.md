@@ -269,9 +269,10 @@ and that no amount of reading the sources would have shown:
 1. `ashell_v1.tty_size` reporting a resize: rotate the device or resize the
    window and check that the remote terminal follows. The Node test harness
    implements `tty_size` itself, so only a device can confirm it.
-2. A long session. The channel files grow for as long as a session lasts and
-   are removed with the launcher's working directory afterwards; nothing
-   truncates them in between.
+
+A session has been confirmed to stay up on a device. The channel files grow for
+as long as it runs and are removed with the launcher's working directory
+afterwards; nothing truncates them in between.
 
 If something in that list fails, the failure is in the launcher, the bridge or
 the host runtime, not in the client's protocol code, which is exercised end to
