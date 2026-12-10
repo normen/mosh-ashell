@@ -1,10 +1,1 @@
-# a-Shell package catalogue for this repository.
-#
-# Serve this directory over HTTPS and point a-Shell at it:
-#
-#   PKG_SERVER=https://raw.githubusercontent.com/OWNER/REPO/main/pkg/ pkg install mosh
-#
-# The layout matches holzschu/a-Shell-commands: `list` holds one package name
-# per line, `packages/NAME` is the install script, `uninstall/NAME` the
-# uninstall script, and `man/man1` the manual pages.
 mosh

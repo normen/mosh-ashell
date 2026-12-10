@@ -6,8 +6,8 @@
 #
 # This is the same installation as "pkg install mosh" (it runs the very same
 # package script), for when pkg cannot find the package. pkg looks the name up
-# in $PKG_SERVER/list, and $PKG_SERVER has to end with a slash because pkg
-# appends to it; getting that wrong makes pkg say "Package mosh not found".
+# in $PKG_SERVER/list, and $PKG_SERVER must not end with a slash: pkg appends
+# "/list" to it, and a double slash makes GitHub answer with a redirect.
 #
 # raw.githubusercontent.com caches the main branch for five minutes, so a fix
 # that was just pushed may not be visible yet. To pin everything to one commit:

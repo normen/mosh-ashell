@@ -61,13 +61,14 @@ socket.
 The repository doubles as a `pkg` server. Point a-Shell at it and install:
 
 ```sh
-PKG_SERVER=https://raw.githubusercontent.com/normen/mosh-ashell/main/pkg/ pkg install mosh
+PKG_SERVER=https://raw.githubusercontent.com/normen/mosh-ashell/main/pkg pkg install mosh
 ```
 
-The URL has to end with a slash: `pkg` appends `list` and `packages/NAME` to
-it, so without one GitHub answers 404 and `pkg` reports
-`Package mosh not found`. The same message appears when `PKG_SERVER` is not
-set at all, because the default catalogue does not carry mosh.
+The URL must not end with a slash: `pkg` appends `/list` and `/packages/NAME`
+to it, so with one it asks for `pkg//list`, which GitHub answers with a
+redirect that the device's `curl` has to follow. `Package mosh not found` is
+also what `pkg` says when `PKG_SERVER` is not set at all, because the default
+catalogue does not carry mosh.
 
 If `pkg` keeps failing, install the same package without it:
 
@@ -99,7 +100,7 @@ takes the asset base URL from `PKG_ASSET_SERVER` and the expected checksum from
 ```sh
 PKG_ASSET_SERVER=https://github.com/OWNER/REPO/releases/download/0.1 \
 MOSH_CLIENT_SHA256=<sha256 of mosh-client.wasm3> \
-PKG_SERVER=https://raw.githubusercontent.com/OWNER/REPO/main/pkg/ \
+PKG_SERVER=https://raw.githubusercontent.com/OWNER/REPO/main/pkg \
 pkg install mosh
 ```
 
