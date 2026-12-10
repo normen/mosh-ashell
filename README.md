@@ -242,20 +242,24 @@ and prediction engine. A stock `mosh-server` cannot tell the difference.
 
 ## What still needs a device
 
-A device has run the package as far as `mosh-server` starting and the client
-reaching the bridge: the install works, the launcher's ssh login works
-(including the pseudo terminal and the single remote-command operand), it
-parses the server's greeting, `wasmkit` runs the client, and the client and the
-bridge exchange frames over the FIFOs. The device also showed three things
-that shaped the design: a-Shell's shell has no background jobs, it has no
-`cut`, and it does not redirect `read(0)` to the command's stdin.
+A device has run the package as far as the bridge exchanging UDP with
+`mosh-server`: the install works, the launcher's ssh login works (including the
+pseudo terminal and the single remote-command operand), it parses the server's
+greeting, `wasmkit` runs the client, the client reaches the bridge over the
+FIFOs, and the bridge receives the server's datagrams. The device also showed
+four things that shaped the design:
+
+- a-Shell's shell has no background jobs;
+- it has no `cut`;
+- it does not redirect `read(0)` to the command's stdin;
+- and its host did not report the client's FIFO as readable to `poll`, so the
+  client never picked up the server's datagrams. It now reads the bridge's
+  FIFO on every pass instead of waiting for `poll`.
 
 What has not run on a device yet:
 
-1. The bridge writing the client's terminal output to the terminal, which is
-   what the `T` frames are for.
-2. A full session: datagrams reaching `mosh-server` and coming back.
-3. `ashell_v1.tty_size` reporting a resize (the Node test harness implements it
+1. The client acknowledging the server, and the remote screen appearing.
+2. `ashell_v1.tty_size` reporting a resize (the Node test harness implements it
    itself).
 
 If something in that list fails, the failure is in the launcher, the bridge or

@@ -102,6 +102,8 @@ class Bridge:
         self.datagrams_in = 0
         self.datagrams_out = 0
         self.tty_bytes = 0
+        self.bytes_to_client = 0
+        self.outbox_warned = False
         self.last_client_activity = time.monotonic()
 
     # -- setup ----------------------------------------------------------
@@ -167,6 +169,11 @@ class Bridge:
             if written <= 0:
                 break
             del self.outbox[:written]
+            self.bytes_to_client += written
+
+        if not self.outbox_warned and len(self.outbox) > 256 * 1024:
+            self.outbox_warned = True
+            log("the client is not reading: %d bytes queued" % len(self.outbox), self.verbose)
 
         # a-Shell redirects writes to descriptor 1 to the command's stdout,
         # which for the last element of a pipeline is the terminal.
@@ -391,8 +398,9 @@ class Bridge:
         self.drain_client_frames()
 
         log(
-            "%d datagrams from the client, %d from the server, %d bytes of terminal output"
-            % (self.datagrams_in, self.datagrams_out, self.tty_bytes),
+            "%d datagrams from the client, %d from the server, %d bytes of terminal output, "
+            "%d bytes to the client"
+            % (self.datagrams_in, self.datagrams_out, self.tty_bytes, self.bytes_to_client),
             self.verbose,
         )
 

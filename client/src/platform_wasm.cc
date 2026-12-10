@@ -35,12 +35,6 @@ int g_up_fd = -1;
 
 const uint64_t kClockUserdata = ~static_cast<uint64_t>( 0 );
 
-bool set_nonblocking( int fd )
-{
-  return __wasi_fd_fdstat_set_flags( static_cast<__wasi_fd_t>( fd ), __WASI_FDFLAGS_NONBLOCK )
-         == __WASI_ERRNO_SUCCESS;
-}
-
 /* The launcher creates the FIFOs just before the pipeline starts, so a short
    retry covers the window in which they do not exist yet. */
 int open_fifo( const std::string& path, std::string* error )
@@ -60,6 +54,12 @@ int open_fifo( const std::string& path, std::string* error )
 }
 
 } /* namespace */
+
+bool set_nonblocking( int fd )
+{
+  return __wasi_fd_fdstat_set_flags( static_cast<__wasi_fd_t>( fd ), __WASI_FDFLAGS_NONBLOCK )
+         == __WASI_ERRNO_SUCCESS;
+}
 
 uint64_t now_ms( void )
 {

@@ -48,6 +48,10 @@ void close_bridge( void );
 int bridge_down_fd( void );
 int bridge_up_fd( void );
 
+/* Puts a descriptor into non-blocking mode. Returns false when the platform
+   cannot do it. */
+bool set_nonblocking( int fd );
+
 /*
  * Waits for readiness of `count` descriptors, or for `timeout_ms`
  * milliseconds (negative waits forever). `events` and `revents` use

@@ -428,6 +428,17 @@ bool STMClient::main( void )
   const int up_fd = channel.up_fd();
   uint64_t pending_since = 0;
 
+  /*
+   * Reading the terminal is the same story as reading the bridge: try it on
+   * every pass when we can do so without blocking, and otherwise wait for
+   * poll. Without this the client would miss keystrokes on hosts whose poll
+   * does not report a pipe as ready.
+   */
+  const bool stdin_nonblocking = platform::set_nonblocking( stdin_fd );
+  if ( verbose ) {
+    fprintf( stderr, "mosh: terminal input is %s\n", stdin_nonblocking ? "non-blocking" : "polled" );
+  }
+
   enum { kStdin = 0, kDown = 1, kUp = 2 };
 
   while ( 1 ) {
@@ -495,12 +506,15 @@ bool STMClient::main( void )
       /* mosh's timestamp is a cache that Select refreshes once per wait. */
       freeze_timestamp();
 
-      /* datagrams and control messages from the bridge */
-      if ( revents[kDown] != 0 ) {
-        if ( !channel.fill() ) {
-          bridge_error = channel.error();
-          break;
-        }
+      /*
+       * Datagrams and control messages from the bridge. The FIFO is read on
+       * every pass, not only when poll reports it readable: a-Shell's host
+       * does not always report a FIFO as ready, and a missed wake-up here
+       * means the client never acknowledges the server.
+       */
+      if ( !channel.fill() ) {
+        bridge_error = channel.error();
+        break;
       }
       process_bridge_control();
       if ( !bridge_error.empty() ) {
@@ -512,7 +526,7 @@ bool STMClient::main( void )
       }
 
       /* input from the user needs to be fed to the network */
-      if ( revents[kStdin] & ( platform::kPollIn | platform::kPollHup ) ) {
+      if ( stdin_nonblocking || ( revents[kStdin] & ( platform::kPollIn | platform::kPollHup ) ) ) {
         const ssize_t bytes_read = ::read( stdin_fd, input_buffer_.data(), input_buffer_.size() );
         if ( bytes_read == 0 ) { /* EOF */
           if ( !network->has_remote_addr() ) {

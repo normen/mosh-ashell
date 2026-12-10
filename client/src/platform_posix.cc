@@ -172,6 +172,15 @@ int bridge_up_fd( void )
   return g_up_fd;
 }
 
+bool set_nonblocking( int fd )
+{
+  const int flags = fcntl( fd, F_GETFL, 0 );
+  if ( flags < 0 ) {
+    return false;
+  }
+  return fcntl( fd, F_SETFL, flags | O_NONBLOCK ) == 0;
+}
+
 int poll_fds( const int* fds, const int* events, int* revents, int count, int timeout_ms )
 {
   struct pollfd pollfds[8];
